@@ -643,7 +643,11 @@ for model_name, ic_value, mse_ratio in zip(model_names, ic_values, mse_ratios, s
             name=model_name,
             marker_color=bar_palette[model_name],
             text=[f"{mse_ratio:.2f}x"],
-            textposition="outside",
+            # 虚线参考值为 1。
+            # 将标签放在柱内，避免接近 1 的柱子外侧标签被虚线穿过。
+            textposition="inside",
+            insidetextanchor="end",
+            textfont=dict(color=COLORS["bg_light"]),
             showlegend=False,
         ),
         row=1,

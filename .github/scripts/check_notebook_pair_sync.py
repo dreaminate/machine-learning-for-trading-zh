@@ -139,7 +139,13 @@ def main(argv: list[str]) -> int:
 
     print("notebook/py pairs disagree — JupyterLab will refuse to open these:")
     for nb in desynced:
-        print(f"  {nb.relative_to(REPO_ROOT)}")
+        # 参数可以指向仓库外的文件，例如为复现 CI 失败而解压到临时目录的 PR 版本。
+        # 报告这类文件时也应显示路径。
+        try:
+            shown = nb.relative_to(REPO_ROOT)
+        except ValueError:
+            shown = nb
+        print(f"  {shown}")
     print(
         "\nReaders see a 'File Load Error' dialog, not a notebook (cf. public #372).\n"
         "Fix: `uv run python .github/scripts/strip_empty_cell_tags.py` if it is empty `tags: []`.\n"

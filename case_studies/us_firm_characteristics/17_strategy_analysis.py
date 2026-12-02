@@ -181,7 +181,7 @@ def _fmt(val: float | None, fmt: str = ".4f") -> str:
 # %%
 from case_studies.utils.cohort_metrics import compute_and_register
 from case_studies.utils.paired_metrics import populate_paired_metrics
-from case_studies.utils.uncertainty import ENTIRE_REGISTRY
+from case_studies.utils.uncertainty import ENTIRE_REGISTRY, annualize_per_period_sharpe_fields
 
 _db = CASE_DIR / "run_log" / "registry.db"
 # 仅纳入发布者仍认可的预测集。`compute_and_register` 会按预测范围限定 cohort；若不限制，就会基于整个注册表计算：此处有 22 个配置带有多个训练版本，而在 fwd_ret_1m_win 和 fwd_class_1m 完成回测后，候选池增加了约 2,300 次回测。Deflated Sharpe Ratio 的分母包含 K，即试验次数；因此，不限范围的调用会针对与本页所述不同的总体计算校正值。所有已声明标签都保留在范围内——它们在基准阶段竞争，筛选也覆盖全部标签——被排除的只是已取代的版本，而非变体标签。
@@ -793,13 +793,16 @@ headline_rows = [
     for name, point, lo, hi in metric_specs
 ]
 headline_rows.append(_row("PSR p-value (H0: SR <= 0)", _fmt(full["psr_pvalue"]), "-", "-", "n/a"))
+# 注册表按单期存储折减 Sharpe 和预期最大 Sharpe。
+# 这里将两者年化，与表中的 Sharpe 行使用相同单位。
+deflation = annualize_per_period_sharpe_fields(COHORT, PERIODS_PER_YEAR) if COHORT else None
 
 for name, key, p_key, prefix in [
     ("DSR raw", "dsr_raw", "dsr_raw_pvalue", "raw"),
     ("DSR ER (maintainer default)", "dsr_er", "dsr_er_pvalue", "er"),
     ("DSR MP", "dsr_mp", "dsr_mp_pvalue", "mp"),
 ]:
-    point = _fmt(COHORT[key]) if COHORT else "unavailable"
+    point = _fmt(deflation[key]) if deflation else "unavailable"
     status = (
         f"{prefix}_p={COHORT[p_key]:.3f}" if COHORT and COHORT[p_key] is not None else "unavailable"
     )
@@ -807,7 +810,9 @@ for name, key, p_key, prefix in [
 
 headline_rows.extend(
     [
-        _row("Expected max Sharpe (ER)", _fmt(COHORT["expected_max_sharpe_er"]), "-", "-", "n/a"),
+        _row(
+            "Expected max Sharpe (ER)", _fmt(deflation["expected_max_sharpe_er"]), "-", "-", "n/a"
+        ),
         _row("PBO", _fmt(COHORT["pbo"]), "-", "-", "n/a"),
         _row("k variants (family cohort)", str(int(COHORT["k_variants"])), "-", "-", "n/a"),
     ]

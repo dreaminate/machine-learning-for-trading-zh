@@ -67,7 +67,11 @@ from case_studies.utils.benchmark import load_benchmark_metrics, load_benchmark_
 from case_studies.utils.cohort_metrics import compute_and_register
 from case_studies.utils.cohort_reporting import cohort_metric_attribution, reportable_pbo
 from case_studies.utils.paired_metrics import populate_paired_metrics, rung_for
-from case_studies.utils.uncertainty import ENTIRE_REGISTRY, cohort_member_digest
+from case_studies.utils.uncertainty import (
+    ENTIRE_REGISTRY,
+    annualize_per_period_sharpe_fields,
+    cohort_member_digest,
+)
 from case_studies.utils.factor_attribution import (
     compute_bootstrap_ci,
     load_factor_data,
@@ -653,9 +657,10 @@ performance_rows = [
 performance_rows.append(_row("PSR p-value (H0: SR≤0)", _fmt(full["psr_pvalue"]), "-", "-", "n/a"))
 
 # %% [markdown]
-# 将每个 DSR 变体归属于准确的跨家族队列，并明确区分样本不足的家族级 PBO。
+# 每个 DSR 变体都要对应到实际使用的跨家族候选组，并将样本不足的家族 PBO 单独列出。注册表按日存储折减 Sharpe，表中将其年化，以便与上方的 Sharpe 行直接比较。
 
 # %%
+deflation = annualize_per_period_sharpe_fields(SEARCH_COHORT, PERIODS_PER_YEAR)
 dsr_rows = []
 for suffix, label in [("raw", "DSR_raw"), ("er", "DSR_ER"), ("mp", "DSR_MP")]:
     pvalue = SEARCH_COHORT[f"dsr_{suffix}_pvalue"]
@@ -663,7 +668,7 @@ for suffix, label in [("raw", "DSR_raw"), ("er", "DSR_ER"), ("mp", "DSR_MP")]:
     dsr_rows.append(
         _row(
             f"{label} ({_lineage['val_stage']} leader {SEARCH_COHORT['leader_hash']})",
-            _fmt(SEARCH_COHORT[f"dsr_{suffix}"]),
+            _fmt(deflation[f"dsr_{suffix}"]),
             "-",
             "-",
             status,

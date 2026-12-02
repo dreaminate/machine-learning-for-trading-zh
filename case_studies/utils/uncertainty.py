@@ -107,6 +107,34 @@ def periods_per_year_from_setup(case_study: str) -> int:
     return int(evaluation["periods_per_year"])
 
 
+PER_PERIOD_SHARPE_FIELDS: Final[tuple[str, ...]] = (
+    "dsr_raw",
+    "dsr_mp",
+    "dsr_er",
+    "expected_max_sharpe_raw",
+    "expected_max_sharpe_mp",
+    "expected_max_sharpe_er",
+)
+"""``cohort_metrics`` 中按单期存储的列，包括原假设下的预期最大 Sharpe 和折减 Sharpe（观测值减去该最大值），单位沿用 ``ml4t-diagnostic`` 的 ``deflated_sharpe_ratio`` 返回值。``leader_sharpe``、``ras_leader`` 和 ``backtest_metrics`` 中的各 Sharpe 值均按年化存储。"""
+
+
+def annualize_per_period_sharpe_fields(
+    row: Mapping[str, Any],
+    periods_per_year: float,
+    fields: Iterable[str] = PER_PERIOD_SHARPE_FIELDS,
+) -> dict[str, Any]:
+    """返回 ``row`` 的副本，将其中的单期 Sharpe 字段乘以 ``sqrt(periods_per_year)``。
+
+    换算后可与年化 Sharpe 并列展示。缺失字段和 ``None`` 原样保留，p 值和其他字段也保持原值。
+    """
+    annualizer = float(periods_per_year) ** 0.5
+    scaled = set(fields)
+    return {
+        key: value * annualizer if key in scaled and value is not None else value
+        for key, value in row.items()
+    }
+
+
 # ---------------------------------------------------------------------------
 # 区块长度解析器
 # ---------------------------------------------------------------------------
@@ -1279,18 +1307,27 @@ def compute_cohort_metrics(
             out[f"expected_max_sharpe_{suffix}"] = None
             out[f"min_trl_periods_{suffix}"] = None
 
-    # RAS——Rademacher Adjusted Sharpe，即 leader Sharpe 的下界
+    # RAS 为领先配置的 Sharpe 估计 Rademacher 调整下界。
+    # Paleologo（2024，步骤 8.2）以单位方差的收益序列计算单期 Sharpe 和复杂度，两项惩罚也以单期为单位。
+    # 先扣除惩罚，再年化下界，与 16_strategy_simulation/13_ras_protocol 的做法一致。
     try:
-        complexity = rademacher_complexity(
+        sigma = trial_matrix.std(axis=0, ddof=1)
+        # 收益恒定的试验贡献全零序列，Sharpe 为 0，对上确界也没有贡献。
+        standardized = np.divide(
             trial_matrix,
+            sigma,
+            out=np.zeros_like(trial_matrix, dtype=float),
+            where=sigma > 1e-12,
+        )
+        complexity = rademacher_complexity(
+            standardized,
             n_simulations=rademacher_n_simulations,
             random_state=rademacher_seed,
         )
-        annualized_sharpes = trial_sharpes  # 已年化
         ras_result = cast(
             RASResult,
             ras_sharpe_adjustment(
-                annualized_sharpes,
+                standardized.mean(axis=0),
                 complexity=complexity,
                 n_samples=n_periods,
                 n_strategies=k_trials,
@@ -1299,9 +1336,10 @@ def compute_cohort_metrics(
         )
         out["ras_complexity"] = float(complexity)
         out["ras_n_strategies"] = float(k_trials)
-        out["ras_leader"] = float(ras_result.adjusted_values[trial_leader_idx])
-        # RASResult 报告的是调整值，而非 p 值，
-        # 因此没有可为 RAS 调整结果显示的 p 值。
+        out["ras_leader"] = float(
+            ras_result.adjusted_values[trial_leader_idx] * np.sqrt(periods_per_year)
+        )
+        # RASResult 给出调整后的值，不提供 p 值，因此 RAS 调整没有对应的 p 值可展示。
         out["ras_pvalue"] = None
     except _ESTIMATOR_ERRORS as exc:
         warnings.warn(f"ras_sharpe_adjustment failed for {leader_hash}: {exc}", stacklevel=2)
@@ -1431,6 +1469,8 @@ __all__ = [
     "compute_independent_diff_uncertainty",
     "compute_selection_adjustment",
     "compute_cohort_metrics",
+    "PER_PERIOD_SHARPE_FIELDS",
+    "annualize_per_period_sharpe_fields",
     "load_daily_returns_with_timestamp",
     "compute_reality_check",
     "load_daily_returns",

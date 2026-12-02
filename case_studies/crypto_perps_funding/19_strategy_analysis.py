@@ -43,6 +43,7 @@ from contextlib import closing
 
 import plotly.graph_objects as go
 import polars as pl
+from IPython.display import Markdown, display
 
 from case_studies.crypto_perps_funding.research_workflow import (
     ALL_LABELS,
@@ -56,6 +57,7 @@ from case_studies.research import (
 )
 from case_studies.utils.strategy_analysis import resolve_solvent_carrier
 from case_studies.utils.uncertainty import (
+    annualize_per_period_sharpe_fields,
     compute_backtest_uncertainty,
     compute_cohort_metrics,
     load_daily_returns_with_timestamp,
@@ -222,14 +224,16 @@ if cohort["leader_hash"] != selected.hash:
     )
 
 # %% [markdown]
-# 从三个角度读取所选配置。`sharpe` 是其得分；`ras_sharpe` 是适用于整个搜索范围的下界；三个 `dsr_*` 行则是在候选项独立程度假设不同的情况下，经过选择校正的 Sharpe。
+# 可以从三个角度解读选中的配置。观测 Sharpe 是该配置实际取得的分数；Rademacher 调整后的 Sharpe 给出对整个搜索同时成立的下界；三行折减 Sharpe 则分别采用不同的候选策略独立性假设，从观测 Sharpe 中扣除 K 个无效候选者里表现最好者的预期 Sharpe。K 按不同收益序列计数，产生完全相同收益序列的配置合计为一次试验。折减值按单期计算，表中将它与预期最大 Sharpe 一起年化，因此各行可以直接比较。
 
 # %% tags=["results"]
-pl.DataFrame(
+annualizer = float(cohort["periods_per_year"]) ** 0.5
+statistics = annualize_per_period_sharpe_fields({**interval, **cohort}, cohort["periods_per_year"])
+correction_table = pl.DataFrame(
     [
         {
             "metric": name,
-            "value": {**interval, **cohort}.get(key),
+            "value": statistics.get(key),
         }
         for name, key in [
             ("candidates (K)", "k_variants"),
@@ -238,15 +242,43 @@ pl.DataFrame(
             ("Sharpe, 95% interval high", "sharpe_ci95_hi"),
             ("probabilistic Sharpe p-value", "psr_pvalue"),
             ("bootstrap block length", "bootstrap_block_length"),
-            ("expected max Sharpe under the null", "expected_max_sharpe_raw"),
+            ("expected max Sharpe under the null, raw K", "expected_max_sharpe_raw"),
             ("deflated Sharpe, raw K", "dsr_raw"),
             ("deflated Sharpe, Marchenko-Pastur K", "dsr_mp"),
             ("deflated Sharpe, effective-rank K", "dsr_er"),
             ("Rademacher-adjusted Sharpe", "ras_leader"),
             ("periods needed for significance, effective-rank K", "min_trl_periods_er"),
         ]
-        if key in {**interval, **cohort}
+        if key in statistics
     ]
+)
+with pl.Config(tbl_rows=correction_table.height, fmt_str_lengths=60):
+    display(correction_table)
+
+# %% [markdown]
+# 下面用文字解读同一组结果。Rademacher 下界从选中配置的 Sharpe 中扣除两部分：候选池 Rademacher 复杂度的两倍，以及两项只取决于候选数量和序列长度的估计误差。指标中已给出复杂度，因此总差距扣除复杂度惩罚后，剩下的就是估计误差项。
+#
+# 结果的第一句给出验证集 Sharpe，随后列出 bootstrap 区间、概率 Sharpe 检验的 p 值，以及达到显著性所需的期数和实际期数。再往下是同样规模的无效候选池所能达到的预期最大 Sharpe，以及分别按原始候选数、Marchenko–Pastur 估计和有效秩计算的折减 Sharpe。最后一句给出 Rademacher 调整值，并拆开列出复杂度惩罚和基于共同观测期估计的惩罚。
+
+# %% tags=["results"]
+data_snooping = 2.0 * statistics["ras_complexity"] * annualizer
+estimation = statistics["leader_sharpe"] - statistics["ras_leader"] - data_snooping
+common_periods = aligned_periods if aligned_periods is not None else shortest
+display(
+    Markdown(
+        f"The selected configuration posts a validation Sharpe of {statistics['leader_sharpe']:.2f}. "
+        f"Its bootstrap interval is [{statistics['sharpe_ci95_lo']:.2f}, "
+        f"{statistics['sharpe_ci95_hi']:.2f}], its probabilistic Sharpe p-value is "
+        f"{statistics['psr_pvalue']:.3f}, and it needs "
+        f"{statistics['min_trl_periods_er']:.0f} periods to reach significance and has "
+        f"{common_periods}. The best of {statistics['k_variants']:,} worthless candidates with "
+        f"Sharpe ratios this dispersed would be expected to reach "
+        f"{statistics['expected_max_sharpe_raw']:.2f}, so the deflated Sharpe is "
+        f"{statistics['dsr_raw']:.2f} under the raw count, and {statistics['dsr_mp']:.2f} and "
+        f"{statistics['dsr_er']:.2f} under the two shrunk counts. The Rademacher-adjusted Sharpe "
+        f"is {statistics['ras_leader']:.2f}: {data_snooping:.2f} for complexity and "
+        f"{estimation:.2f} for estimation on {common_periods} observations."
+    )
 )
 
 # %% [markdown]
@@ -383,7 +415,7 @@ for sharpe, cagr, max_drawdown, n_periods in holdout_metrics:
     )
 
 # %% [markdown]
-# 留出集 Sharpe 为负；而第 3 节中同一配置的验证集 Sharpe 为 1.57，自助抽样区间不包含零，概率 Sharpe 的 p 值为 0.011。所有未经校正的统计量都显示策略有效；折减 Sharpe 为 -0.15，表示策略无效，留出集结果也与折减结果一致。
+# 在第 3 节中，这个配置的 bootstrap 区间排除了零，概率 Sharpe 检验也拒绝了零假设。但它在留出集上的 Sharpe 为负。该节未经校正的统计量都指向策略有效，折减 Sharpe 却给出了相反判断，留出集的表现与后者一致。
 #
 # 这只是一次抽样，不能证明折减方法普遍正确。但它确实说明第 3 节中的分歧并非纸上谈兵：如果读者只看到计算正确的区间和 p 值就停止，就会把一个在两年内亏损的策略带入 2024 年。只有校正后的数值提前预示了这一结果。
 #
@@ -394,15 +426,15 @@ for sharpe, cagr, max_drawdown, n_periods in holdout_metrics:
 #
 # ## 6. 观察要点
 #
-# **筛选漏斗缩小搜索范围，但不会消除搜索。**每个阶段运行的配置都少于上一阶段，所以候选池是数百个而非数千个。但这仍然是一场搜索；第 3 节中的校正就是为此付出的代价。若案例研究只报告最高 Sharpe，就等于把数百次抽样中的最大值当作一次测量来报告。
+# **逐层筛选缩小了搜索范围，但搜索仍然存在。** 第 2 节的筛选表显示，每一阶段运行的配置都比上一阶段少；候选池仍保留了各阶段运行过的全部配置。第 3 节的校正计入了进行这次搜索的代价。如果只报告最高 Sharpe，就相当于把数千次抽取中的最大值当作一次测量结果来报告。
 #
-# **此处所有未经校正的统计量都认为选择结果真实有效，而校正后的结果则不这么认为。**所选配置的验证集 Sharpe 为 1.57，自助抽样区间为 [0.27, 2.80] 且不包含零，概率 Sharpe 的 p 值为 0.0107；达到显著性需要 374 个期间，而现有数据有 729 个期间。单独看这四项，都会认为策略有效。折减 Sharpe 为 -0.15，即使采用两种折减后的试验数量，也仍低于零。这种分歧并不矛盾：区间和 p 值基于一条序列计算，回答的是*这条*收益序列是否不同于零；折减方法问的则是 2,807 个策略中最好的那个，是否优于 2,807 个无效策略所能得到的最佳值。无论这些尝试中是否存在策略优势，2,807 次抽样的最大值都会落在 1.6 附近，因此当所有策略都无效时，此搜索也会返回 1.57。
+# **未经校正的统计量都支持选中的策略，校正后却得不到同样的结论。** 第 3 节中，选中配置的 bootstrap 区间不包含零，概率 Sharpe 检验拒绝零假设，实际期数也超过达到显著性所需的期数。单看这四个指标，策略似乎有效。但在三种试验次数口径下，折减 Sharpe 都低于零。区间和 p 值针对单条序列，问的是*这一条*收益流是否异于零；折减校正问的是，K 个不同结果中的最好成绩，能否超过 K 个无效策略中最好者可能取得的成绩。这里各候选的 Sharpe 分布很分散，噪声下的预期最大值甚至高于选中配置的 Sharpe。
 #
-# 这正是必须在读取前冻结候选池的全部原因。若案例研究可以只看到区间就停止，它就会报告 Sharpe 为 1.57、在 1% 水平上显著，且每项支撑数值都计算正确。
+# 因此必须在读取结果前冻结候选池。如果允许分析在读完区间后停止，即使每个支持数字都算对了，也会得到“Sharpe 显著”的报告。
 #
 # **区间和校正回答的是不同问题。**序列越短，自助抽样区间越宽；候选项越多，折减幅度越大。对单个策略进行长时间回测，会得到较窄区间，且无需作折减。对五百个候选项进行短期回测，则两种问题都会出现；加密货币数据只有两个 8 小时验证折，更接近后一种情况。
 #
-# Rademacher 调整后的 Sharpe 为 1.09，仍为正值，而折减 Sharpe 已为负；二者不能互换。前者依据同一流程在置换收益上的表现，惩罚策略类别的复杂度；折减方法惩罚的则是尝试次数。在如此规模的候选池中，尝试数量影响更大；二者出现分歧时，折减方法回答的正是本阶段要问的问题。
+# Rademacher 调整回答另一个问题：在给定置信水平下，为选中策略的真实 Sharpe 给出一个对所有候选者同时成立的下界。计算时扣除候选池 Rademacher 复杂度的两倍，以及两项估计误差。复杂度衡量表现最好的候选者能在多大程度上拟合符号随机翻转后的标准化收益。估计误差随候选数的对数增大，随序列长度的平方根增大而减小。第 3 节显示，在仅有两年日度观测的情况下，单是估计误差项就超过池中任何策略的 Sharpe，这个下界无法为任何策略提供有效性证据。折减 Sharpe 则根据候选结果自身的离散程度估计噪声最大值，直接回答本阶段关心的选择偏差问题。
 #
 # **资金费率是一条独立收益流，而非成本项。**上文将它与佣金和滑点并列报告，是因为三者都会降低或提高同一个总收益；但资金费率是其中唯一取决于持仓而非交易的项目，也是唯一可能为正的项目。
 #

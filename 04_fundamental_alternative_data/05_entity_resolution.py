@@ -707,8 +707,9 @@ class SecurityMaster:
 
 
 # %% [markdown]
-# 下方四个实体恰好包含前两个阶段无法匹配的别名：旧名称、子公司品牌和股票代码。每个别名都是某人作出并记录的一项决定，
-# 这使该决定可审计，也构成其正确性的依据。
+# 以下实体收录了前两步都无法匹配的别名，包括公司曾用名、子公司品牌和股票代码。每条对应关系都经过人工确认并留有记录，可以回查匹配依据。
+#
+# Alphabet 有两个上市股份类别，因此在证券主表中占两条记录。A 类股的代码是 `GOOGL`，C 类股是 `GOOG`。两者发行人和 CIK 相同，但各有自己的价格和股数。把 `GOOG` 列为 `GOOGL` 的别名会将它们合并。漏掉 `GOOG` 也会如此：模糊匹配给 “goog” 和 “googl” 的相似度打了 89 分，远高于阈值，仍会返回 `GOOGL`。识别出发行人后，还需确定是哪一只证券。
 
 # %%
 master = SecurityMaster()
@@ -721,8 +722,9 @@ master.add(
     "Alphabet Inc.",
     "GOOGL",
     "0001652044",
-    aliases=["Google Inc", "Google LLC", "Google", "GOOGL", "GOOG"],
+    aliases=["Google Inc", "Google LLC", "Google", "GOOGL"],
 )
+master.add("Alphabet Inc. Class C", "GOOG", "0001652044", aliases=["GOOG"])
 
 master.entities
 
@@ -732,6 +734,7 @@ queries = [
     ("Facebook", None),
     ("Google LLC", None),
     ("MSFT", None),
+    ("GOOG", None),
     ("Palantir Technologies", None),
 ]
 pl.DataFrame(
@@ -739,9 +742,7 @@ pl.DataFrame(
 )
 
 # %% [markdown]
-# 无论怎样比较字符串或嵌入相似度都无法解析的两个名称——一个旧名称和一个子公司品牌——通过别名阶段以完全置信度得到匹配；
-# 主数据表中没有对应实体的名称则保持未解析，而不会被接到最接近的候选项上。这就是使用别名表的全部理由：它把三种失败模式
-# 中的两种从打分问题变为查表，并让第三种失败清晰可见。
+# 字符串和嵌入相似度都没能解析的两个名称，一个是曾用名，一个是子公司品牌，现在都由别名阶段以最高置信度匹配。主表没有收录的名称则标为未解析，不会被分给最相近的候选项。这样，三种失败情形中的前两种可以查表解决，第三种也能明确识别。`GOOG` 在别名阶段就匹配到自己的 C 类股记录，与代码仅相差一个字母的 A 类股保持区分。
 
 # %% [markdown]
 # <a id="key-takeaways"></a>

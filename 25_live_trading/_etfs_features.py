@@ -13,8 +13,11 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import polars as pl
+import yaml
 from ml4t.engineer.features.momentum import adx, aroon, cci, macd, rsi, stochastic
 from ml4t.engineer.features.regime import choppiness_index, hurst_exponent
 from ml4t.engineer.features.trend import ema, sma
@@ -24,7 +27,17 @@ from ml4t.engineer.features.volume import obv
 MOMENTUM_HORIZONS = [5, 10, 21, 42, 63, 126, 189, 252]
 VOLATILITY_HORIZONS = [21, 63, 126, 252]
 RANK_FEATURES = ["ret_126d", "sharpe_126d", "vol_63d"]
-REGIME_THRESHOLD = 0.005
+
+# 从案例配置读取市场状态阈值、宏观数据可用滞后和 z 分数窗口，使这里与 `case_studies/etfs/03_financial_features.py` 采用相同的定义。
+_SETUP = yaml.safe_load(
+    (
+        Path(__file__).resolve().parents[1] / "case_studies" / "etfs" / "config" / "setup.yaml"
+    ).read_text()
+)
+REGIME_THRESHOLD = _SETUP["features"]["regime_threshold"]
+CURVE_ZSCORE_WINDOW = _SETUP["features"]["state"]["curve_zscore"]
+MACRO_LAG_DAYS = _SETUP["modeling"]["latent_factors"]["macro_context"]["availability_lag_days"]
+EPS = 1e-8
 
 EXCLUDE_COLS = {
     "timestamp",
@@ -249,21 +262,31 @@ def _add_cross_sectional_ranks(df: pl.DataFrame) -> pl.DataFrame:
 def _add_regime_indicators(
     df: pl.DataFrame, yield_curve: pl.DataFrame, threshold: float = REGIME_THRESHOLD
 ) -> pl.DataFrame:
-    # 必须先排序再执行滚动计算：rolling_mean / rolling_std 使用输入行的顺序，末尾的 .sort() 只会对输出排序，
-    # 不会对滚动窗口的输入排序。否则，调用方若传入未排序的数据框，yield_curve_zscore 就会根据打乱后的数值计算。
+    """按交易日历和数据可用滞后，连接三个收益率曲线指标。
+
+    沿用案例研究的处理顺序。某天的国债利差在当天结束后才公布，先将观测日期移到数据实际可用的日期。若按交易日当天直接连接，训练面板会用到部署循环在收盘时尚未取得的数据，导致训练和实盘特征不一致。
+
+    然后把时间调整后的序列对齐到交易日历，再计算滚动 z 分数。国债数据每个自然日都有一行，直接在其上取 252 行会把周末也计算在内，实际只覆盖约 180 个交易时段。
+    """
+    available = yield_curve.select(
+        pl.col("timestamp").dt.offset_by(f"{MACRO_LAG_DAYS}d"), "slope"
+    ).sort("timestamp")
     regime_df = (
-        yield_curve.sort("timestamp")
-        .with_columns(
+        df.select("timestamp")
+        .unique()
+        .sort("timestamp")
+        .join_asof(available, on="timestamp", strategy="backward")
+        .select(
+            "timestamp",
             pl.when(pl.col("slope") > threshold).then(1).otherwise(0).alias("regime"),
             pl.col("slope").alias("yield_curve_slope"),
             (
-                (pl.col("slope") - pl.col("slope").rolling_mean(252))
-                / pl.col("slope").rolling_std(252)
+                (pl.col("slope") - pl.col("slope").rolling_mean(CURVE_ZSCORE_WINDOW))
+                / pl.col("slope").rolling_std(CURVE_ZSCORE_WINDOW).clip(lower_bound=EPS)
             ).alias("yield_curve_zscore"),
         )
-        .select(["timestamp", "regime", "yield_curve_slope", "yield_curve_zscore"])
     )
-    return df.sort("timestamp").join_asof(regime_df, on="timestamp", strategy="backward")
+    return df.join(regime_df, on="timestamp", how="left")
 
 
 def compute_financial_features(prices: pl.DataFrame, yield_curve: pl.DataFrame) -> pl.DataFrame:

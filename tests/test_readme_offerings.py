@@ -33,7 +33,7 @@ def test_closed_future_workshop_is_not_advertised_as_an_upcoming_offering():
     assert all(row["slug"] != "loop-engineering" for row in standing)
     rendered = offerings.render_all([], cohorts, standing)
     assert "loop-engineering" not in rendered
-    assert "Nov 21, 2026" in rendered
+    assert "2026 年 11 月 21 日" in rendered
 
 
 def _course(
@@ -179,13 +179,13 @@ def test_an_undated_offering_shares_the_dated_table():
     )
     lessons, cohorts, standing = offerings.collect(props, NOW)
     block = offerings.render_all(lessons, cohorts, standing)
-    assert "| When | Offering | What you leave with |" in block
-    assert "| Self-paced | [Foundations](" in block
+    assert "| 时间 | 课程 | 学习收获 |" in block
+    assert "| 自定进度 | [Foundations](" in block
     target = urlsplit(re.search(r"\[Foundations\]\(([^)]+)\)", block).group(1))
     assert target.netloc == "maven.com"
     assert target.path == "/stefan-jansen/ml4t-foundations"
-    assert "| Offering | How it runs | What you leave with |" not in block
-    assert "Nothing is on the calendar right now" not in block
+    assert "| 课程 | 授课形式 | 学习收获 |" not in block
+    assert "目前没有已排期的课程" not in block
 
 
 def test_an_undated_offering_sorts_above_a_dated_one():
@@ -198,7 +198,7 @@ def test_an_undated_offering_sorts_above_a_dated_one():
         [_cohort(9, None, type="self_paced"), _cohort(10, "2026-12-03T14:00:00Z")],
     )
     block = offerings.render_all(*offerings.collect(props, NOW))
-    assert block.index("| Self-paced |") < block.index("| Dec 3, 2026 |")
+    assert block.index("| 自定进度 |") < block.index("| 2026 年 12 月 3 日 |")
 
 
 def test_two_cohorts_of_one_course_render_as_one_row_carrying_both_dates():
@@ -211,7 +211,7 @@ def test_two_cohorts_of_one_course_render_as_one_row_carrying_both_dates():
         [_cohort(11, "2026-10-03T14:00:00Z"), _cohort(11, "2026-11-21T14:00:00Z")],
     )
     block = offerings.render_all(*offerings.collect(props, NOW))
-    assert "| Oct 3, 2026 \u00b7 Nov 21, 2026 |" in block
+    assert "| 2026 年 10 月 3 日 · 2026 年 11 月 21 日 |" in block
     assert block.count("[Agent Engineering]") == 1
 
 
@@ -238,8 +238,8 @@ def test_a_theme_with_nothing_scheduled_renders_no_heading():
         [_cohort(13, "2026-10-24T14:00:00Z")],
     )
     block = offerings.render_all(*offerings.collect(props, NOW))
-    assert "### Coding agents" in block
-    assert "### Agentic systems" not in block
+    assert "### 编程智能体" in block
+    assert "### 智能体系统" not in block
 
 
 def test_display_names_drop_the_prefix_the_heading_already_carries():
@@ -339,3 +339,49 @@ def test_a_generated_free_lesson_has_its_native_campaign_and_stays_a_direct_sign
     assert target.path == "/p/166231"
     assert parse_qs(target.query)["utm_campaign"] == ["agent_ll_20261021"]
     assert parse_qs(target.query)["utm_content"] == ["readme_lesson_166231"]
+
+
+def test_research_series_links_to_the_series_while_members_are_upcoming():
+    props = _props([], [])
+    props["free_items"]["items"] = [
+        {
+            "slug": "4a6aef",
+            "title": "Build a Research Agent",
+            "start_datetime": "2026-11-12T16:00:00Z",
+        },
+        {"slug": "bb56cd", "title": "Open-Source Tools", "start_datetime": "2026-11-25T16:00:00Z"},
+    ]
+    now = datetime(2026, 11, 12, 20, tzinfo=UTC)
+    block = offerings.render_all(*offerings.collect(props, now))
+    target = urlsplit(re.search(r"https://maven.com/lls/4a6aef[^)]+", block).group())
+    assert parse_qs(target.query) == {
+        "utm_source": ["github"],
+        "utm_medium": ["readme"],
+        "utm_campaign": ["lesson_4a6aef"],
+        "utm_content": ["readme_lesson_4a6aef"],
+    }
+    assert "/p/4a6aef" not in block
+    assert "/p/bb56cd" in block
+    after = datetime(2026, 11, 25, 17, tzinfo=UTC)
+    assert "/lls/4a6aef" not in offerings.render_all(*offerings.collect(props, after))
+
+
+def test_december_trading_workshop_offer_keeps_tracking_and_expires_in_eastern_time():
+    props = _props(
+        [_course(1, "ml4t-ai-agents", "Trading workshop")],
+        [_cohort(1, "2026-12-12T15:00:00Z")],
+    )
+    before_cutoff = datetime(2026, 12, 1, 4, 59, tzinfo=UTC)
+    block = offerings.render_all(*offerings.collect(props, before_cutoff))
+    target = urlsplit(re.search(r"\[Trading workshop\]\(([^)]+)\)", block).group(1))
+    assert parse_qs(target.query) == {
+        "promoCode": ["ML4T-WS-50"],
+        "utm_source": ["github"],
+        "utm_medium": ["readme"],
+        "utm_campaign": ["trading_workshop_20261212"],
+        "utm_content": ["readme_offering_ml4t_ai_agents"],
+    }
+    cutoff = datetime(2026, 12, 1, 5, tzinfo=UTC)
+    assert "promoCode" not in offerings.render_all(*offerings.collect(props, cutoff))
+    props["course_cohorts"] = [_cohort(1, "2027-01-23T15:00:00Z")]
+    assert "promoCode" not in offerings.render_all(*offerings.collect(props, before_cutoff))

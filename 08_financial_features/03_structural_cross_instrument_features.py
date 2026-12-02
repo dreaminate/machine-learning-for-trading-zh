@@ -125,7 +125,7 @@ if FUTURES_START_DATE:
     )
 
 print(f"Futures: {len(futures):,} rows")
-print(f"Products: {futures['product'].unique().to_list()}")
+print(f"Products: {futures['product'].unique().sort().to_list()}")
 print(f"Tenors: {futures['tenor'].unique().sort().to_list()}")
 print(f"Date range: {futures['session_date'].min()} to {futures['session_date'].max()}")
 
@@ -501,6 +501,8 @@ print(f"Cross-asset universe: {ca_etfs['symbol'].n_unique()} assets, {len(ca_etf
 # 滚动 beta 衡量对市场因子的敏感度如何随时间变化：
 #
 # $$\beta_{t,a} = \frac{\text{Cov}(r_a, r_m)_t}{\text{Var}(r_m)_t}$$
+#
+# 面板将八只 ETF 纵向堆叠在同一张表中，滚动窗口必须在每只 ETF 的起点重新开始。否则，从第二只 ETF 起，每只 ETF 开头的窗口都会读到上一只的收益。连接操作不保证保留输入行序，因此先按标的和时间排序，再用 `.over("symbol")` 分组滚动。只有凑齐 63 个交易时段才报告 beta，这样 `beta_63d` 的每个有效值都代表完整的 63 日窗口。
 
 # %%
 from ml4t.engineer.features.cross_asset import beta_to_market
@@ -513,12 +515,12 @@ spy_ret = ca_returns.filter(pl.col("symbol") == "SPY").select(
     pl.col("timestamp"), pl.col("ret").alias("market_ret")
 )
 
-# 将市场收益合并到全部 ETF
-ca_with_market = ca_returns.join(spy_ret, on="timestamp", how="inner")
+# 将市场收益连接到各只 ETF 的收益序列。
+ca_with_market = ca_returns.join(spy_ret, on="timestamp", how="inner").sort(["symbol", "timestamp"])
 
-# 63 日滚动 beta
+# 按 ETF 分别计算 63 个交易时段的滚动 beta。
 beta_df = ca_with_market.with_columns(
-    beta_to_market("ret", "market_ret", window=63).alias("beta_63d")
+    beta_to_market("ret", "market_ret", window=63, min_periods=63).over("symbol").alias("beta_63d")
 )
 
 # 展示最近横截面

@@ -638,23 +638,34 @@ print(f"\n{'SIGNIFICANT' if dsr_best > 0.95 else 'NOT SIGNIFICANT'} at 95% confi
 # DSR 和 RAS 都用于处理回测过拟合，但视角不同：
 # - **DSR**：多重检验校正（测试了多少个策略？）
 # - **RAS**：复杂度惩罚（候选收益类别拟合随机符号的容易程度）。
+#
+# RAS 下界适用于收益已缩放至单位方差的单期 Sharpe 比率。因此，代码先将每个变体的收益除以其自身波动率，再测量复杂度；从单期 Sharpe 中扣除两项惩罚后，才把下界年化，以便与年化 DSR 并列比较。
 
 # %%
-# 根据上面选出的同一候选收益类别计算复杂度。
+# 将每个变体的收益缩放为单位方差，再用同一组候选收益序列计算复杂度。
+standardized_variants = variant_returns / variant_returns.std(axis=0, ddof=1)
 R_hat = rademacher_complexity(
-    variant_returns,
+    standardized_variants,
     n_simulations=1000,
     random_state=SEED,
 )
+annualizer = np.sqrt(252)
 
-# 应用 RAS 调整（输入应为数组）
-ras_adjusted = ras_sharpe_adjustment(
-    observed_sharpe=np.array([best["observed_sharpe"]]),
-    complexity=R_hat,
-    n_samples=n_periods,
-    n_strategies=n_variants,
-    delta=0.05,
-)[0]  # 获取标量结果
+
+def ras_per_period(observed_annual_sharpe: float):
+    """对年化 Sharpe 作 RAS 调整，各项运算统一使用单期单位。"""
+    return ras_sharpe_adjustment(
+        observed_sharpe=np.array([observed_annual_sharpe / annualizer]),
+        complexity=R_hat,
+        n_samples=n_periods,
+        n_strategies=n_variants,
+        delta=0.05,
+        return_result=True,
+    )
+
+
+ras_best = ras_per_period(best["observed_sharpe"])
+ras_adjusted = float(ras_best.adjusted_values[0] * annualizer)
 
 # DSR 调整后的 Sharpe
 dsr_adjusted_sharpe = deflated_sharpe_ratio(
@@ -674,9 +685,18 @@ print(f"\nObserved Sharpe: {best['observed_sharpe']:.3f}")
 print(f"\nDSR Adjusted Sharpe: {dsr_adjusted_sharpe:.3f}")
 print(f"RAS Adjusted Sharpe: {ras_adjusted:.3f}")
 print(f"\nRademacher Complexity: {R_hat:.4f}")
+print(
+    f"Annualized RAS penalties: data snooping {ras_best.data_snooping_penalty * annualizer:.2f}, "
+    f"estimation error {ras_best.estimation_error * annualizer:.2f}"
+)
 print("\nInterpretation:")
 print(f"  DSR penalizes for {n_variants} trials tested")
 print(f"  RAS penalizes the candidate return class (R={R_hat:.4f})")
+
+# %% [markdown]
+# RAS 的两项惩罚来源不同。数据窥探惩罚等于标准化收益序列的复杂度乘以二。候选家族中独立的收益模式越多，这项惩罚越大。估计误差项只取决于样本长度、变体数和 `delta`，因为下界要对所有变体同时成立。年化时，两项惩罚都乘以每年期数的平方根。下面的扫描固定这两项，只改变观测 Sharpe，因此 RAS 线就是对角线向下平移两项惩罚之和。
+#
+# 下图横轴为观测 Sharpe，纵轴为校正后的 Sharpe，均按年化单位显示。灰色虚线表示不作校正；同一横坐标下，DSR 或 RAS 曲线与虚线的垂直距离就是对应方法的惩罚。
 
 # %%
 # 可视化一系列观测 Sharpe 对应的调整结果
@@ -696,13 +716,7 @@ for sr in observed_range:
         return_format="adjusted",
     )
 
-    ras_adj = ras_sharpe_adjustment(
-        observed_sharpe=np.array([sr]),
-        complexity=R_hat,
-        n_samples=n_periods,
-        n_strategies=n_variants,
-        delta=0.05,
-    )[0]
+    ras_adj = float(ras_per_period(sr).adjusted_values[0] * annualizer)
 
     dsr_adjusted_list.append(dsr_adj)
     ras_adjusted_list.append(ras_adj)
@@ -751,8 +765,9 @@ show_plotly_with_alt(
         "adjustments as separate lines and a dashed grey diagonal marking no adjustment at "
         "all. Both adjustments are applied to the same observed values on the horizontal "
         "axis, so vertical distance from the diagonal is each method's penalty at that "
-        "observation. Drawn against the identity because the two methods are otherwise on "
-        "different scales."
+        "observation. Both are in annualized Sharpe units, and the RAS line sits a constant "
+        "penalty below the diagonal because its complexity term does not depend on the "
+        "observed value."
     ),
 )
 

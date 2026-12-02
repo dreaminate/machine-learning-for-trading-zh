@@ -84,10 +84,10 @@
 | 时间 | 课程 | 学习收获 |
 |------|----------|---------------------|
 | 自定进度 | [Foundations](https://maven.com/stefan-jansen/ml4t-foundations?utm_source=github&utm_medium=readme&utm_campaign=foundations_self_paced&utm_content=readme_offering_ml4t_foundations) | 亲自搭建完整的 ML for Trading 流水线，并形成证据，说明它能证明什么、不能证明什么。 |
-| 12 月 3 日至 2027 年 2 月 18 日 | [Research to Production](https://maven.com/stefan-jansen/research-to-production?utm_source=github&utm_medium=readme&utm_campaign=r2p_20261203&utm_content=readme_offering_research_to_production) | 将一个研究想法从问题推进为已核算成本、可监控的策略，并保留让结果可以核查的证据记录。 |
-| 2026 年 12 月 12 日 | [ML for Trading in the Age of AI Agents](https://maven.com/stefan-jansen/ml4t-ai-agents?utm_source=github&utm_medium=readme&utm_campaign=trading_workshop_20261212&utm_content=readme_offering_ml4t_ai_agents) | 完整实践一项 ETF 策略，从构想到贴近现实的交易仿真。 |
+| 2026 年 12 月 3 日至 2027 年 2 月 18 日 · 2027 年 2 月 11 日至 4 月 29 日 | [Research to Production](https://maven.com/stefan-jansen/research-to-production?utm_source=github&utm_medium=readme&utm_campaign=r2p&utm_content=readme_offering_research_to_production) | 将一个研究想法从问题推进为已核算成本、可监控的策略，并保留让结果可以核查的证据记录。 |
+| 2026 年 12 月 12 日 · 2027 年 1 月 23 日 | [ML for Trading in the Age of AI Agents](https://maven.com/stefan-jansen/ml4t-ai-agents?utm_source=github&utm_medium=readme&utm_campaign=trading_workshop&utm_content=readme_offering_ml4t_ai_agents) | 完整实践一项 ETF 策略，从构想到贴近现实的交易仿真。 |
 
-**免费直播课程**，录像将发送给所有报名者：[How to use AI Agents for Trading Strategy Research](https://maven.com/p/b146f5?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261028&utm_content=readme_lesson_b146f5)（10 月 28 日周三，11:00 AM ET / 15:00 UTC）· [From ML Predictions to Trading Results](https://maven.com/p/f68a50?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261104&utm_content=readme_lesson_f68a50)（11 月 4 日周三，11:00 AM ET / 16:00 UTC）· [Trace an ML Trading Strategy from Data to Backtest](https://maven.com/p/cf69b8?utm_source=github&utm_medium=readme&utm_campaign=lesson_cf69b8&utm_content=readme_lesson_cf69b8)（11 月 12 日周四，11:00 AM ET / 16:00 UTC）· [Build an ML for Trading Research Workflow with AI Agents](https://maven.com/p/b7d06f?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261118&utm_content=readme_lesson_b7d06f)（11 月 18 日周三，11:00 AM ET / 16:00 UTC）· [Open-Source Tools for ML Trading Research](https://maven.com/p/bb56cd?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261125&utm_content=readme_lesson_bb56cd)（11 月 25 日周三，11:00 AM ET / 16:00 UTC）
+**免费直播课程**，录像将发送给所有报名者：[《机器学习与交易》第 3 版：从数据到 AI 智能体](https://maven.com/p/71e502?utm_source=github&utm_medium=readme&utm_campaign=lesson_71e502&utm_content=readme_lesson_71e502)（12 月 23 日周三，11:00 ET / 16:00 UTC） · [用 AI 智能体构建机器学习交易策略](https://maven.com/p/f4e7f5?utm_source=github&utm_medium=readme&utm_campaign=lesson_f4e7f5&utm_content=readme_lesson_f4e7f5)（1 月 21 日周四，11:00 ET / 16:00 UTC）
 
 <a id="agentic-systems"></a>
 
@@ -97,9 +97,9 @@
 
 | 时间 | 课程 | 学习收获 |
 |------|----------|---------------------|
-| 2026 年 11 月 21 日 | [Agent Engineering: Build, Evaluate, and Deploy AI Agents](https://maven.com/stefan-jansen/agent-engineering?utm_source=github&utm_medium=readme&utm_campaign=agent_workshop_20261121&utm_content=readme_offering_agent_engineering) | 从智能体基础知识出发，构建可运行的多智能体系统，并通过评估框架判断系统是否有效。 |
+| 2027 年 2 月 6 日 | [Agent Engineering: Build, Evaluate, and Deploy AI Agents](https://maven.com/stefan-jansen/agent-engineering?utm_source=github&utm_medium=readme&utm_campaign=agent_workshop_20270206&utm_content=readme_offering_agent_engineering) | 从智能体基础知识出发，构建可运行的多智能体系统，并通过评估框架判断系统是否有效。 |
 
-**免费直播课程**，录像将发送给所有报名者：[Multi-Agent AI Systems: When They Help and How to Build Them](https://maven.com/p/393eee?utm_source=github&utm_medium=readme&utm_campaign=agent_ll_20261111&utm_content=readme_lesson_393eee)（11 月 11 日周三，11:00 AM ET / 16:00 UTC）
+**免费直播课程**，录像将发送给所有报名者：[如何评估 AI 智能体：从执行轨迹到发布决策](https://maven.com/p/1829d6?utm_source=github&utm_medium=readme&utm_campaign=lesson_1829d6&utm_content=readme_lesson_1829d6)（12 月 10 日周四，11:00 ET / 16:00 UTC） · [如何用 ReAct、反思和规划构建 AI 智能体](https://maven.com/p/c08373?utm_source=github&utm_medium=readme&utm_campaign=lesson_c08373&utm_content=readme_lesson_c08373)（1 月 7 日周四，11:00 ET / 16:00 UTC）
 
 *班课之间，[**Insights** 通讯](https://insights.ml4trading.io/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_home)每周围绕相同主题，逐一介绍相关来源。*
 <!-- offerings:all end -->

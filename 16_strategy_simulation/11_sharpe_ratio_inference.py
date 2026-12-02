@@ -1097,12 +1097,15 @@ pl.DataFrame(
 strategy_arrays = [strategy_returns[name].values for name in strategy_returns]
 dsr_result = lib_dsr(strategy_arrays, frequency="daily")
 
+# 库返回的是单期预期最大 Sharpe 和单期折减 Sharpe。
+# 先年化，再与最佳 Sharpe 比较。
+annualizer = np.sqrt(252)
 print("=== Library DSR: 30 Simulated Strategies ===")
-print(f"  Best Sharpe (annualized): {dsr_result.sharpe_ratio_annualized:.3f}")
-print(f"  DSR probability:          {dsr_result.probability:.1%}")
-print(f"  Expected max from noise:  {dsr_result.expected_max_sharpe:.4f}")
-print(f"  Deflated Sharpe:          {dsr_result.deflated_sharpe:.4f}")
-print(f"  Significant (95%):        {dsr_result.is_significant}")
+print(f"  Best Sharpe (annualized):             {dsr_result.sharpe_ratio_annualized:.3f}")
+print(f"  DSR probability:                      {dsr_result.probability:.1%}")
+print(f"  Expected max from noise (annualized): {dsr_result.expected_max_sharpe * annualizer:.3f}")
+print(f"  Deflated Sharpe (annualized):         {dsr_result.deflated_sharpe * annualizer:.3f}")
+print(f"  Significant (95%):                    {dsr_result.is_significant}")
 
 # %%
 # --- 使用库计算 MinTRL ---

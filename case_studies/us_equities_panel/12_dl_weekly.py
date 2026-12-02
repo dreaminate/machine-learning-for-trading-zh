@@ -25,8 +25,7 @@
 # **这里比较同一任务的两种建模形式。** 两者都读取某只股票最近 12 个周度特征向量构成的**回看窗口**——约三个月——并在相同日期、相同预测周期上评分。
 #
 # - **直接回归**将窗口作为固定长度的输入，模型输出一个收益数值。`lstm_h64` 是两层循环网络，逐周读取窗口并向前传递隐藏状态；`nlinear` 先减去窗口最后一个值作归一化，再用单个线性映射处理窗口。两者都不知道输出是其某个输入未来的取值。
-# - **一步预测**把窗口当作时间序列历史，并预测下一个值。Darts 库中的 `NBEATSModel` 就是为这种形式设计的：它由一组模块构成，每个模块拟合信号的一部分，再把剩余部分交给下一个模块。
-#   令 `darts_output_chunk_length=1` 就会得到一步预测，而不是预测一个序列。若在日频网格上要求模型预测五步，同一模型会将自己的输出再反馈四次；每次都会带入先前误差。周度网格从构造上消除了这种误差累积，而不是靠选择更好的模型消除它。
+# - **一步预测**把标签本身看作时间序列，预测尚未观测到的下一个值。Darts 库中的 `NBEATSModel` 逐块拟合信号，再把剩余部分交给下一块。每个周五标记的 `fwd_ret_5d` 要到下周五才能确定，因此将它在目标序列中向后移两个观测位置。模型一次输出两步预测，第二步便对应决策周五所标记的收益。
 #
 # 因此，这项比较是在适用的频率下，用两种形式表达同一个预测任务。若在日频网格上比较，条件就不成立：N-BEATS 被要求预测五天时，会将自己的输出连续反馈五次。
 #
@@ -71,6 +70,7 @@ from utils.artifact_specs import load_setup_config, resolve_label_buffer
 from utils.modeling import (
     RANDOM_SEED,
     build_modeling_input_lineage,
+    load_configs,
     reduce_to_top_entities,
     seed_everything,
 )
@@ -405,36 +405,52 @@ print(f"  mean validation IC: {pytorch_result['best_ic']:.4f}")
 #
 # ## 一步预测方案
 #
-# `NBEATSModel` 将窗口视为一个时间序列的历史，并预测下一个值。它由一组模块组成；每个模块拟合信号的一部分，再将剩余部分交给下一个模块，因此整个拟合结果是多个分量相加，而非从窗口到输出的一次映射。
+# `NBEATSModel` 把目标当作时间序列并预测接下来的值。每个块拟合一部分信号，再把剩余部分交给下一块，最后将各块的拟合结果相加。
 #
-# `darts_output_chunk_length=1` 将预测设为一步。在日频网格上若要求它预测五步，同一模型会把自己的输出再反馈四次，每一轮都会继续传递前一轮的误差；周频网格从构造上消除了这种误差累积，而不是靠选择更好的模型消除它。
+# **目标序列把每个周五的标签向后移两个观测位置。** 周五标记的 `fwd_ret_5d` 要到下周五才能确定。若将收益放回原来的周五，决策时就会读到尚未实现的值。`darts_target: lagged_label` 延后放入标签，因此在任一决策周五，目标序列中最新的值是前一个周五已经确定的收益。`darts_output_chunk_length: 2` 要求模型输出两步，第二步对应这个决策周五起算的收益。特征作为历史协变量单独输入，可以读到决策周五当天；延后的只是目标历史。
+#
+# **两步预测在一次前向传播中完成。** 在日频网格上用输出长度为一的模型预测五步，需要将输出反馈给模型四次，每次都会带入前一步的误差。此处两个预测值一次输出，周频建模由此避免了这种递归误差累积。
 #
 # 两种方案使用相同的行、相同的预测周期和相同的回看窗口，因此差异只来自建模形式。
 
 # %%
+# 读取案例已声明的配置。
+# 目标模式、预测长度和决策频率共同决定预测序列怎样与标签对齐。
+# 直接使用配置可确保本 Notebook 与案例的其他调用方采用同一定义。
+NBEATS_CONFIG_NAME = "nbeats_weekly"
+_declared = {
+    cfg["config_name"]: cfg for cfg in load_configs(CASE_STUDY_ID, PRIMARY_LABEL, "deep_learning")
+}
+if NBEATS_CONFIG_NAME not in _declared:
+    raise ValueError(
+        f"{NBEATS_CONFIG_NAME!r} is not declared under deep_learning in "
+        f"config/training/{PRIMARY_LABEL}.yaml; declared: {sorted(_declared)}"
+    )
+_preset = _declared[NBEATS_CONFIG_NAME]
 darts_configs = [
     {
-        "config_name": "nbeats",
-        "family": "deep_learning",
-        "library": "darts",
+        **_preset,
+        # Notebook 参数只覆盖本次运行的设置。
+        # 架构、目标模式、预测长度、采样频率和块形状均沿用预设。
         "n_epochs": N_EPOCHS,
         "batch_size": BATCH_SIZE,
         "checkpoint_interval": 5,
         "params": {
-            "architecture": "nbeats",
+            **_preset["params"],
             "lookback": LOOKBACK,
-            "hidden_size": 128,
-            "n_blocks": 3,
-            "n_layers": 4,
-            "dropout": 0.1,
-            # 此笔记本专用：预测一步（一周），而非默认的五天。
-            "darts_output_chunk_length": 1,
             "darts_input_chunk_length": LOOKBACK,
         },
     }
 ]
+print(
+    f"{NBEATS_CONFIG_NAME}: {darts_configs[0]['library']} "
+    f"{darts_configs[0]['params']['architecture']}, target "
+    f"{darts_configs[0]['params']['darts_target']}, forecast "
+    f"{darts_configs[0]['params']['darts_output_chunk_length']} steps on a "
+    f"{darts_configs[0]['params']['decision_cadence']} grid"
+)
 
-print(f"Running DARTS N-BEATS (1-step weekly forecasting) on {device}...")
+print(f"Running DARTS N-BEATS (weekly one-step forecasting) on {device}...")
 
 # %%
 darts_result = run_dl_cv(
@@ -573,7 +589,7 @@ for r in pytorch_result["grid_results"]:
     )
 all_results.append(
     {
-        "model": "nbeats (DARTS)",
+        "model": f"{NBEATS_CONFIG_NAME} (DARTS)",
         "approach": "1-step forecasting",
         "ic": darts_result["best_ic"],
         "epoch": darts_result["best_epoch"],

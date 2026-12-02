@@ -248,11 +248,7 @@ def selection_adjusted_leader_table(
 ) -> pl.DataFrame:
     """返回各家族 rank-1 回测及经过选择偏差调整的统计量。
 
-    将 ``backtest_metrics`` 与 ``training_runs`` 联接，并为领先哈希 LEFT JOIN 持久化的
-    ``cohort_metrics``（cohort_type='family'）。旧列名（``dsr``、``dsr_pvalue``、
-    ``expected_max_sharpe``）承载的是**有效秩（ER）DSR**，这是该库维护者推荐的默认形式。旁边也会
-    返回 ``dsr_mp`` 和 ``dsr_raw``，用于敏感性分析。非领先家族的选择偏差列为空。若提供
-    ``prediction_hashes``，则只从该数据范围中选择领先配置。
+    将 ``backtest_metrics`` 与 ``training_runs`` 连接，再按领先配置的哈希左连接已写入的 ``cohort_metrics``（cohort_type='family'）。原有列名 ``dsr``、``dsr_pvalue`` 和 ``expected_max_sharpe`` 表示库维护者推荐作为默认值的**有效秩（ER）DSR**。同时返回 ``dsr_mp`` 和 ``dsr_raw`` 供敏感性分析。注册表按单期存储折减 Sharpe 和预期最大 Sharpe，返回时将它们年化，与 ``sharpe`` 列同尺度。家族中非领先行的选择偏差列为 NULL。提供 ``prediction_hashes`` 时，只在指定范围内选出领先配置。
 
     返回列：
         family, config_name, label,
@@ -296,7 +292,8 @@ def selection_adjusted_leader_table(
             cm.ras_pvalue,
             cm.reality_check_pvalue,
             cm.pbo,
-            cm.k_variants
+            cm.k_variants,
+            cm.periods_per_year AS cohort_periods_per_year
         FROM backtest_runs b
         JOIN backtest_metrics bm ON b.backtest_hash = bm.backtest_hash
         JOIN prediction_sets p ON b.prediction_hash = p.prediction_hash
@@ -342,6 +339,10 @@ def selection_adjusted_leader_table(
     casts = [pl.col(c).cast(pl.Float64) for c in float_cols if c in rows.columns]
     if casts:
         rows = rows.with_columns(casts)
+    annualizer = pl.col("cohort_periods_per_year").cast(pl.Float64).sqrt()
+    rows = rows.with_columns(
+        pl.col(c) * annualizer for c in ("dsr", "expected_max_sharpe", "dsr_mp", "dsr_raw")
+    ).drop("cohort_periods_per_year")
 
     leaders = rows.sort("sharpe", descending=True, nulls_last=True).group_by("family").first()
     return leaders.drop("prediction_hash").sort("sharpe", descending=True, nulls_last=True)

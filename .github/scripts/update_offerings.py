@@ -40,7 +40,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
@@ -54,6 +54,10 @@ _tag_spec = importlib.util.spec_from_file_location(
 marketing_links = importlib.util.module_from_spec(_tag_spec)
 _tag_spec.loader.exec_module(marketing_links)
 EASTERN = ZoneInfo("America/New_York")
+RESEARCH_SERIES_ID = "4a6aef"
+RESEARCH_SERIES_LESSONS = {"cf69b8", "b7d06f", "bb56cd"}
+TRADING_OFFER_START = datetime(2026, 11, 1, tzinfo=EASTERN)
+TRADING_OFFER_END = datetime(2026, 12, 1, tzinfo=EASTERN)
 USER_AGENT = "ml4t-readme-offerings"
 
 NEXT_DATA_RE = re.compile(
@@ -81,15 +85,15 @@ THEME_ORDER = ["ml4t", "agents", "coding-agents"]
 THEME_HEADINGS = {
     "ml4t": (
         "Machine Learning for Trading",
-        "The workflow this repository implements, taught end to end.",
+        "从头到尾讲解本仓库实现的工作流。",
     ),
     "agents": (
-        "Agentic systems",
-        "Designing multi-agent systems whose reasoning can be audited.",
+        "智能体系统",
+        "设计推理过程可以审计的多智能体系统。",
     ),
     "coding-agents": (
-        "Coding agents",
-        "Getting reliable work out of the agents you code with.",
+        "编程智能体",
+        "让编程智能体可靠地完成开发任务。",
     ),
 }
 
@@ -100,18 +104,22 @@ DISPLAY_NAMES = {
     "research-to-production": "Research to Production",
 }
 
+LESSON_TITLES = {
+    "ML for Trading, 3rd Edition: From Data to AI Agents": "《机器学习与交易》第 3 版：从数据到 AI 智能体",
+    "Build ML for Trading Strategies with AI Agents": "用 AI 智能体构建机器学习交易策略",
+    "How to Evaluate AI Agents: From Traces to Release Decisions": "如何评估 AI 智能体：从执行轨迹到发布决策",
+    "How to Build AI Agents with ReAct, Reflection and Planning": "如何用 ReAct、反思和规划构建 AI 智能体",
+}
+
 # 按 Maven 课程 slug 为每门课程提供一句定位说明，用于其 course_description
 # 属于营销页面长文、无法放入表格行的课程。未列于此处的课程回退到自身的 course_description，
 # 使新开班的课程不会在首页显示空单元格；参见 blurb_for()。
 BLURBS = {
-    "research-to-production": "Take one research idea from a question to a costed, "
-    "monitored strategy, with the evidence trail that makes the result checkable.",
-    "agent-engineering": "Go from agent fundamentals to a live multi-agent system, "
-    "with an evaluation harness that says whether it works.",
-    "loop-engineering": "Get reliable work out of coding agents: harness design, "
-    "verification, and recovery from a bad run.",
-    "ml4t-foundations": "Build the ML for Trading pipeline yourself, end to end, and "
-    "the evidence to say what it does and does not establish.",
+    "research-to-production": "将一个研究想法从问题推进为已核算成本、可监控的策略，并保留让结果可以核查的证据记录。",
+    "agent-engineering": "从智能体基础知识出发，构建可运行的多智能体系统，并通过评估框架判断系统是否有效。",
+    "loop-engineering": "为编程智能体设计运行框架，验证执行结果，并在运行出错后恢复。",
+    "ml4t-foundations": "亲自搭建完整的 ML for Trading 流水线，并形成证据，说明它能证明什么、不能证明什么。",
+    "ml4t-ai-agents": "完整实践一项 ETF 策略，从构想到贴近现实的交易仿真。",
 }
 
 
@@ -132,18 +140,24 @@ def parse_instant(value: str | None) -> datetime | None:
 
 
 def when(start: datetime, *, long: bool = False) -> str:
-    """返回 `Wed, Sep 2, 12:00 PM ET / 16:00 UTC`，或使用完整拼写的形式。"""
+    """以中文显示美东日期、星期及 ET、UTC 两地时间；长格式包含年份。"""
     local = start.astimezone(EASTERN)
-    day = local.strftime("%A, %B %-d, %Y" if long else "%a, %b %-d")
-    return f"{day}, {local.strftime('%-I:%M %p')} ET / {start.strftime('%H:%M')} UTC"
+    year = f"{local.year} 年 " if long else ""
+    weekday = "一二三四五六日"[local.weekday()]
+    return f"{year}{local.month} 月 {local.day} 日周{weekday}，{local:%H:%M} ET / {start.astimezone(UTC):%H:%M} UTC"
 
 
 def span(start: datetime, end: datetime | None) -> str:
-    """跨日时返回 `Sep 16 – Dec 2, 2026`，同一天内返回 `Sep 19, 2026`。"""
-    first = start.astimezone(EASTERN)
-    if end is None or end.astimezone(EASTERN).date() == first.date():
-        return first.strftime("%b %-d, %Y")
-    return f"{first.strftime('%b %-d')} – {end.astimezone(EASTERN).strftime('%b %-d, %Y')}"
+    """显示班次的美东起止日期，跨年时列出两个年份。"""
+    first = start.astimezone(EASTERN).date()
+    label = f"{first.year} 年 {first.month} 月 {first.day} 日"
+    if end is None:
+        return label
+    last = end.astimezone(EASTERN).date()
+    if last == first:
+        return label
+    year = f"{last.year} 年 " if last.year != first.year else ""
+    return f"{label}至 {year}{last.month} 月 {last.day} 日"
 
 
 def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[dict]]:
@@ -158,7 +172,7 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
     lessons = []
     for item in props.get("free_items", {}).get("items", []):
         start = parse_instant(item.get("start_datetime"))
-        if start is None or start <= now:
+        if item["slug"] == RESEARCH_SERIES_ID or start is None or start <= now:
             continue
         lessons.append(
             {
@@ -194,11 +208,19 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
         start = parse_instant(cohort.get("start_date"))
         if start is None or start <= now:
             continue
+        slug = course["course_slug"]
+        url = f"https://maven.com/stefan-jansen/{slug}"
+        if (
+            slug == "ml4t-ai-agents"
+            and start.astimezone(EASTERN).date() == date(2026, 12, 12)
+            and TRADING_OFFER_START <= now < TRADING_OFFER_END
+        ):
+            url += "?promoCode=ML4T-WS-50"
         cohorts.append(
             {
                 "title": course["course_name"],
-                "slug": course["course_slug"],
-                "url": f"https://maven.com/stefan-jansen/{course['course_slug']}",
+                "slug": slug,
+                "url": url,
                 "start": start,
                 "end": parse_instant(cohort.get("end_date")),
                 "format": course.get("course_format"),
@@ -293,7 +315,7 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
     本仓库大多数读者想要的是 `Foundations`，它却单独放在标题“日历上没有日期的课程”之下，
     让人以为没有任何安排。
 
-    因此，`When` 单元格会显示日期范围、`Self-paced` 或 `Waitlist`，
+    因此，“时间”单元格会显示日期范围、“自定进度”或“候补报名”，
     常设课程排在最前面，使读者无需阅读日期列就能知道可以今天开始。
     """
     by_theme: dict[str, dict[str, list]] = {
@@ -305,7 +327,7 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
         by_theme[theme]["offerings"].append(
             {
                 "sort": (0, item["title"]),
-                "when": "Self-paced" if "Self-paced" in item["mode"] else "Waitlist",
+                "when": "自定进度" if "Self-paced" in item["mode"] else "候补报名",
                 "title": display_name(item["slug"], item["title"]),
                 "url": item["url"],
                 "campaign": marketing_links.campaign_for_url(item["url"]),
@@ -329,6 +351,9 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
                 "url": item["url"],
                 "blurb": blurb_for(item),
             }
+        # 合并同一课程的多个开课日期时，要保留当前班次的限时优惠链接。
+        if "promoCode" in parse_qs(urlsplit(item["url"]).query):
+            row["url"] = item["url"]
         row["spans"].append(span(item["start"], item["end"]))
         row["starts"].append(item["start"])
     for row in merged.values():
@@ -344,17 +369,24 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
     for lesson in lessons:
         by_theme[theme_for_lesson(lesson["title"])]["lessons"].append(lesson)
 
+    has_upcoming_series_lesson = any(
+        urlsplit(lesson["url"]).path.rsplit("/", 1)[-1] in RESEARCH_SERIES_LESSONS
+        for lesson in lessons
+    )
     out: list[str] = []
     for theme in THEME_ORDER:
         group = by_theme[theme]
         if not group["offerings"] and not group["lessons"]:
             continue
         heading, standfirst = THEME_HEADINGS[theme]
+        if theme == "agents" or theme == "coding-agents":
+            anchor = "agentic-systems" if theme == "agents" else "coding-agents"
+            out += [f'<a id="{anchor}"></a>', ""]
         out += [f"### {heading}", "", standfirst, ""]
 
         if group["offerings"]:
             out += [
-                "| When | Offering | What you leave with |",
+                "| 时间 | 课程 | 学习收获 |",
                 "|------|----------|---------------------|",
             ]
             for item in sorted(group["offerings"], key=lambda x: x["sort"]):
@@ -375,23 +407,35 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
                     marketing_links.campaign_for_url(lesson["url"], lesson["start"]),
                     "readme_lesson_" + lesson_id,
                 )
-                session_links.append(f"[{lesson['title']}]({url}) ({when(lesson['start'])})")
+                title = LESSON_TITLES.get(lesson["title"], lesson["title"])
+                session_links.append(f"[{title}]({url})（{when(lesson['start'])}）")
             sessions = " · ".join(session_links)
             out += [
-                f"**Free live sessions**, with the recording sent to everyone who registers: {sessions}",
+                f"**免费直播课程**，录像将发送给所有报名者：{sessions}",
                 "",
             ]
 
+    if has_upcoming_series_lesson:
+        series_url = marketing_links.build(
+            f"https://maven.com/lls/{RESEARCH_SERIES_ID}",
+            "github",
+            "readme",
+            f"lesson_{RESEARCH_SERIES_ID}",
+            f"readme_lesson_{RESEARCH_SERIES_ID}",
+        )
+        out += [
+            f"**免费系列课**：[构建研究智能体：决策、工作流与工具]({series_url})",
+            "",
+        ]
+
     if not out:
         out += [
-            f"Nothing is on the calendar right now. [Courses and workshops]({COURSES_URL}) "
-            "lists new dates as they are scheduled.",
+            f"目前没有已排期的课程。新日期将在[课程与工作坊]({COURSES_URL})公布。",
             "",
         ]
 
     out.append(
-        "*Between cohorts, the [**Insights** newsletter](https://insights.ml4trading.io/) "
-        "covers the same ground weekly, source by source.*"
+        "*班课之间，[**Insights** 通讯](https://insights.ml4trading.io/)每周围绕相同主题，逐一介绍相关来源。*"
     )
     return "\n".join(out)
 

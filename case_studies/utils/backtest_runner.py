@@ -251,10 +251,12 @@ RUIN_UNRANKABLE_METRICS: tuple[str, ...] = (
 
 
 def first_ruin_index(returns) -> int | None:
-    """返回使累计权益降至零的首个周期索引。
+    """返回累计权益首次降至零或以下的周期索引。
 
-    若整条路径保持偿付能力，则返回 ``None``。单个周期收益低于 -100% 本身不构成破产——此前的收益可能吸收该损失——
-    因此应检查权益曲线，而不是单个收益值。
+    若权益始终为正，返回 ``None``。函数逐期复利计算净值，沿整条权益曲线检查破产时点。
+    若某期收益等于或低于 -100%，则 ``1 + r <= 0``。无论此前盈利多少，原本为正的净值
+    乘以这一因子后都会降至零或以下。对于单期亏损严格超过本金的结果，``_run_vectorized``
+    会在进入此函数前拒绝该次运行。
     """
     arr = np.asarray(returns, dtype=float)
     if arr.size == 0:
@@ -2346,7 +2348,49 @@ def _run_vectorized(
                     )
                 port_ret = port_ret_filtered
 
-    # 对收益序列事后应用组合级风险覆盖层
+    # 这条路径的计算可能给出单期损失超过账户本金的结果。
+    #
+    # 上面的 `gross_ret` 只计算 `sum(weight * y_true)`。
+    # 两次再平衡之间没有经纪商、保证金或持仓状态，因此乘积中的空头亏损没有上限。
+    # 权重为 -1/5 的空头遇到 +8.44 的一个月前向收益时，贡献约为 -1.69，账面会记作损失 169%。
+    # 走到这里的配置都声明 `account.allow_leverage: false` 并设有空头维持保证金（us_firm_characteristics 中为 0.3）。
+    # 经纪商本会在月内平仓，而 `_run_vectorized` 不读取 `backtest_config.account`。
+    #
+    # 2026-11-03 实测，在通过此路径运行多空策略的 us_firm_characteristics 中，登记的 2,620 次回测里有 46 次出现单月收益低于 -100%，最差为 -168.9%。
+    # `fwd_ret_1m` 面板中，收益超过 +100% 的有 1,723 条，超过 +500% 的有 20 条。
+    # 只要排名前五的空头选中这类股票，就可能出现这种损失。
+    # 另四个多空案例 cme_futures、crypto_perps_funding、nasdaq100_microstructure 和 us_equities_panel 均采用 `mode: engine`。
+    # 引擎会平仓，因此这四个案例都没有出现单期收益低于 -100% 的情况。
+    #
+    # 遇到这种结果时中止运行。
+    # 直接把亏损封顶在 -100% 就等于引入强平模型，而该路径没有用以确定强平成交价的期内持仓状态。
+    # 照录这一结果则会承认无法由这些持仓产生的收益。
+    # 全额投资的纯多头组合以其持仓中最差的收益为下界。
+    broke_the_account = port_ret.filter(pl.col("gross_ret") < -1.0)
+    if not broke_the_account.is_empty():
+        worst = (
+            bt.join(broke_the_account.select("timestamp"), on="timestamp", how="semi")
+            .with_columns(contribution=pl.col("weight") * pl.col("y_true"))
+            .sort("contribution")
+            .head(3)
+        )
+        named = ", ".join(
+            f"{row['symbol']}@{row['timestamp']} weight={row['weight']:+.4f} "
+            f"y_true={row['y_true']:+.4f} -> {row['contribution']:+.4f}"
+            for row in worst.iter_rows(named=True)
+        )
+        worst_period = float(broke_the_account["gross_ret"].min())
+        raise ValueError(
+            f"{case_study}/{label}: {broke_the_account.height} of {port_ret.height} periods "
+            f"lose more than the whole account, worst {worst_period:.4f}. The largest "
+            f"contributions are {named}. This path computes sum(weight * y_true) with no "
+            "broker between rebalance dates, so a short position's loss is unbounded, while "
+            "the account spec forbids leverage and sets a short maintenance margin the "
+            "position would have been closed against. Bound the short leg, or run this "
+            "configuration on the engine path, which holds the positions it prices."
+        )
+
+    # 在已计算的收益序列上应用组合层面的风险控制。
     trigger_log = RiskTriggerLog()
     if risk_spec:
         port_ret = _apply_vectorized_risk(port_ret, risk_spec, trigger_log)

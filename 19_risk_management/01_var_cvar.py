@@ -24,7 +24,7 @@
 # ## 目的
 # **风险价值（VaR）**回答一个问题：接下来的一天若情况不佳但未达到灾难程度，持仓可能损失多少？选定一个置信水平，例如以二十天里最差的那一天为界，VaR 就是其余十九天不会超过的损失值。它只是损失分布的一个分位数，仅此而已。
 #
-# 这也是 VaR 的弱点，而**条件风险价值（CVaR）**正是对此的补充。VaR 只说明阈值有多低，却不描述超过阈值后会发生什么。CVaR 又称预期短缺（expected shortfall），是阈值被突破*条件下*的平均损失，因此反映的是整个尾部，而非尾部上的一个点。
+# 这也是 VaR 的弱点，而**条件风险价值（CVaR）**正是对此的补充。VaR 给出损失阈值，却没有描述尾部损失有多重。CVaR 又称预期短缺（expected shortfall），衡量给定尾部概率内的平均损失。在连续分布下，它等于损失超过 VaR 阈值时的条件均值。
 #
 # 本 notebook 使用19年的真实 ETF 收益，以四种方法计算 VaR 和 CVaR，并检验这些数值是否经得起实际结果的核验。随后还会回答已发布 VaR 数值通常没有回答的两个问题：分散化投资组合能降低多少风险，以及在关键市场状态下风险会恶化多少。
 #
@@ -228,7 +228,7 @@ def cornish_fisher_var(returns: np.ndarray, confidence: float = 0.95) -> float:
 #
 # ### 蒙特卡洛 VaR
 #
-# 蒙特卡洛 VaR 通过从拟合的 Student-t 分布中模拟未来路径来估计损失阈值。
+# 蒙特卡洛 VaR 从拟合的 Student-t 分布中抽样，模拟未来路径并估计损失阈值。这里使用简单收益率，因此 `horizon` 天的收益要逐日复利，单日简单收益也不能使财富降到零以下。Student-t 分布没有下界，可能抽到违反这一条件的值，所以先检查样本，再计算复利。`06_stress_testing` 在多日压力测试中采用了同样的收益定义和约束。
 
 
 # %%
@@ -239,11 +239,22 @@ def monte_carlo_var(
     horizon: int = 1,
     seed: int = SEED,
 ) -> float:
-    """通过从拟合的 Student-t 分布中抽样计算蒙特卡洛 VaR。"""
+    """从拟合的 Student-t 分布抽样，估计蒙特卡洛 VaR。
+
+    简单收益路径按 $\\prod_t (1 + r_t) - 1$ 复利累积。在 `horizon=1` 时，这与直接求和仅有舍入差异；期限越长，两种计算的差异越明显。
+    """
     df, loc, scale = stats.t.fit(returns)
     rng = np.random.default_rng(seed)
     simulated = rng.standard_t(df, size=(n_simulations, horizon)) * scale + loc
-    cumulative = simulated.sum(axis=1)
+    support_violations = int((simulated <= -1).sum())
+    if support_violations:
+        raise ValueError(
+            f"Student-t sampled {support_violations} simple returns at or below -100%: "
+            f"a t fitted with df={df:.2f} puts mass below the floor on a simple return, so "
+            f"{n_simulations:,} paths of {horizon} days cannot all be compounded. Fit the "
+            f"distribution to log returns, or shorten the horizon."
+        )
+    cumulative = np.prod(1 + simulated, axis=1) - 1
     alpha = 1 - confidence
     return -np.percentile(cumulative, alpha * 100)
 
@@ -294,23 +305,25 @@ show_plotly_with_alt(
 #
 # ## 3. 条件风险价值（CVaR / 预期短缺）
 #
-# CVaR 是 VaR 被突破条件下的平均损失。与 VaR 不同，CVaR 具有次可加性，并提供完整尾部信息；当尾部严重程度比发生频率更重要时，这两项性质使其成为更合适的一致性风险度量。
+# CVaR 又称预期短缺（expected shortfall），取最差的 $1-\alpha$ 比例结果的平均损失。对连续分布，这等于损失突破 VaR 阈值时的条件平均损失。CVaR 满足次可加性，并纳入整个尾部的损失信息。当关注损失程度时，这两点使其成为常用的一致性风险度量。
 
 # %% [markdown]
 # <a id="historical-cvar"></a>
 #
 # ### 历史 CVaR
 #
-# 历史 CVaR 对超过 VaR 阈值的实际损失取平均。
+# 历史 CVaR 对最差的 $(1-\alpha) \cdot n$ 个已实现收益求平均。如果这个数不是整数，就按小数部分给边界上的那条观测赋权。直接把所有小于等于 VaR 分位数的收益都纳入平均，在收益有重复值时会得出不同结果。例如，若分位数落在一组零收益交易日上，这些日期会全部计入，使尾部涵盖的概率质量超过规定的 $1-\alpha$，估计量也就不再满足次可加性。
 
 
 # %%
 def historical_cvar(returns: np.ndarray, confidence: float = 0.95) -> float:
-    """历史 CVaR（预期短缺）：$\\mathbb{E}[L \\mid L \\geq \\text{VaR}_\\alpha]$。"""
-    alpha = 1 - confidence
-    var_q = np.percentile(returns, alpha * 100)
-    tail_losses = returns[returns <= var_q]
-    return -np.mean(tail_losses)
+    """历史预期短缺：取样本中最差 $1-\\alpha$ 比例的平均损失。
+
+    每条观测的概率为 1/n。令 m = (1 - confidence) * n，最差的 floor(m) 条收益按全额计入，下一条只取 m 的小数部分。这样即使多条观测等于 VaR 阈值，尾部也只涵盖规定的概率质量。
+    """
+    m = (1 - confidence) * len(returns)
+    weights = np.clip(m - np.arange(len(returns)), 0, 1)
+    return -float(np.dot(np.sort(returns), weights) / m)
 
 
 # %% [markdown]
@@ -846,7 +859,7 @@ display(
 def drawdown_path(returns: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """返回累计财富、滚动峰值和回撤（负百分比）序列。"""
     wealth = np.cumprod(1 + returns)
-    peak = np.maximum.accumulate(wealth)
+    peak = np.maximum.accumulate(np.r_[1.0, wealth])[1:]
     dd = wealth / peak - 1
     return wealth, peak, dd
 
@@ -854,7 +867,13 @@ def drawdown_path(returns: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarr
 wealth, peak, drawdown = drawdown_path(returns)
 max_dd = float(drawdown.min())
 max_dd_idx = int(drawdown.argmin())
-peak_idx = int(np.argmax(wealth[: max_dd_idx + 1]))
+# 索引 -1 表示第一笔收益发生之前的价格观测。
+peak_idx = int(np.argmax(np.r_[1.0, wealth[: max_dd_idx + 1]])) - 1
+peak_date = (
+    etf_panel.filter(pl.col("symbol") == SYMBOL)["timestamp"].min()
+    if peak_idx == -1
+    else dates[peak_idx]
+)
 recovery_offset = np.where(wealth[max_dd_idx:] >= peak[max_dd_idx])[0]
 recovery_idx = int(max_dd_idx + recovery_offset[0]) if recovery_offset.size else None
 
@@ -871,7 +890,7 @@ drawdown_summary = pl.DataFrame(
         "value": [
             f"{max_dd * 100:.2f}%",
             str(pd.Timestamp(dates[max_dd_idx]).date()),
-            str(pd.Timestamp(dates[peak_idx]).date()),
+            str(pd.Timestamp(peak_date).date()),
             str(pd.Timestamp(dates[recovery_idx]).date())
             if recovery_idx is not None
             else "not recovered in sample",

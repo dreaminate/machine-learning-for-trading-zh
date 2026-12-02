@@ -514,6 +514,20 @@ jobs:
           source .venv/bin/activate
           python .github/scripts/check_notebook_prose.py --selftest
           python .github/scripts/check_notebook_prose.py
+      # 正文中手写的结果数值不会随重新执行而更新。
+      # 它们属于 Markdown，ruff、格式化工具和 Notebook 运行测试发现不了这种偏差。
+      # 遵守 N1/N2 条款后，重新渲染时只需核对图表。
+      # 上游 PR #1168 重新渲染了七个页面，正文中没有需要逐项核对的结果数值。
+      #
+      # 仅对新增位置设限，已有记录保存在 `.github/ci/prose-numerals.txt`。
+      # 2026-09-11 的规则要求只处理本次改动涉及的 Notebook，避免单为清理旧值而重跑。
+      # 已有记录消失时也应下调基线。
+      # 先运行 `--selftest` 验证数值识别、交叉引用及标签豁免，再用标准库扫描 Jupytext 源文件。
+      - name: A result number is in a figure, a table or a results cell, not in prose
+        run: |
+          source .venv/bin/activate
+          python .github/scripts/check_prose_numerals.py --selftest
+          python .github/scripts/check_prose_numerals.py
       - name: Notebook output hygiene
         run: |
           source .venv/bin/activate
@@ -650,16 +664,17 @@ jobs:
           # 所以该作业首版报告了三次断言失败，而非依赖缺失。它只有一个小 wheel，
           # 在此处不作为 lint 步骤使用。
           #
-          # 加入 `huggingface-hub`，以实际检查清单筛选，而非只相信声明。
-          # tests/test_weekly_hf_manifest.py 通过 `filter_repo_objects` 应用清单的
-          # allow_patterns，使用与 `snapshot_download` 相同的匹配器；自行重写
-          # glob 规则可能只与自身一致，却与 Hub 不一致，而筛选决定预取后是否有
-          # 权重文件可供加载器读取。该包是纯 Python，不引入模型运行时。
+          # 安装 `huggingface-hub`，让 tests/test_weekly_hf_manifest.py 用 `snapshot_download` 本身采用的 `filter_repo_objects` 匹配器检查清单的 allow_patterns。
+          # 自行实现 glob 会让测试与实现得出相同结果，却可能与 Hub 的行为不符；筛选结果决定了预取后是否有权重文件可供加载。
+          # 该依赖使用纯 Python，不引入模型运行时。
+          #
+          # tests/test_ch04_share_classes_stay_separate.py 直接执行第 4 章实体解析示例中的匹配器，因而需要模块导入的 `rapidfuzz`。
+          # 它是一个没有额外依赖的编译 wheel。
           uv pip install --constraint /tmp/locked-constraints.txt \
             pytest pytest-timeout numpy pandas polars pyyaml python-dotenv plotly gymnasium requests \
             scipy statsmodels scikit-learn matplotlib hmmlearn pyarrow nest-asyncio ruff \
             ml4t-diagnostic jupytext papermill ipykernel ml4t-backtest ml4t-data ml4t-engineer databento \
-            huggingface-hub
+            huggingface-hub rapidfuzz
       - name: Run download-logic unit tests
         env:
           PYTHONPATH: ${{ github.workspace }}

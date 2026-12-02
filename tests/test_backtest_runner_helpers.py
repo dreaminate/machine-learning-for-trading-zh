@@ -579,3 +579,65 @@ def test_a_zero_weight_needs_no_outcome() -> None:
     """权重为零就不构成持仓：其结果不会影响这里的任何数值。"""
     out = _vectorized_with_missing_outcome(0.0)
     assert out["daily_returns"].height == 3
+
+
+# 以下两个标签值来自 ~/Dropbox/ml4t/case-studies/us_firm_characteristics/labels/fwd_ret_1m.parquet，所有 us_firm_characteristics 回测都从该面板读取 `y_true`。
+# 其中最大的一个月前向收益为 +18.9975（stock_id 2001992，1993-08-31），最小为 -0.960633。
+# 高于 +100% 和 +500% 的收益分别有 1,723 条和 20 条，排名前五的空头一旦选中这类股票，就会遇到相应的大幅上涨。
+_PANEL_MAX_FWD_RET_1M = 18.9975
+_PANEL_MIN_FWD_RET_1M = -0.960633
+
+
+def _vectorized_long_short(short_weight: float, short_outcome: float) -> dict:
+    """在三个再平衡日期使用一只多头和一只空头，收益取自真实面板。"""
+    from case_studies.utils.backtest_runner import _run_vectorized
+
+    dates = [datetime(2024, 1, i) for i in (2, 3, 4)]
+    weights = pl.DataFrame(
+        {
+            "timestamp": dates * 2,
+            "symbol": ["AAA"] * 3 + ["BBB"] * 3,
+            "weight": [0.5, 0.5, 0.5] + [short_weight, short_weight, short_weight],
+        }
+    )
+    outcomes = pl.DataFrame(
+        {
+            "timestamp": dates * 2,
+            "symbol": ["AAA"] * 3 + ["BBB"] * 3,
+            "y_true": [0.01, 0.02, -0.01] + [short_outcome, 0.0, 0.0],
+        }
+    ).with_columns(y_pred=pl.col("y_true"))
+    return _run_vectorized(
+        weights=weights,
+        predictions=outcomes,
+        prices=pl.DataFrame(
+            {"timestamp": dates * 2, "symbol": ["AAA"] * 3 + ["BBB"] * 3, "close": 100.0}
+        ),
+        cost_spec={"model": "percentage", "commission_bps": 0.0, "slippage_bps": 0.0},
+        cadence="daily",
+        label="fwd_ret_1m",
+        case_study="us_firm_characteristics",
+        initial_cash=1e6,
+        prediction_hash=None,
+        rebalance_step=1,
+    )
+
+
+def test_a_short_whose_outcome_exceeds_its_own_notional_stops_the_run() -> None:
+    """单期收益低于 -100% 时应拒绝运行。此前这种结果曾被登记为有效回测。
+
+    ``gross_ret = sum(weight * y_true)`` 不模拟经纪商，持有期内空头亏损没有上限。us_firm_characteristics 登记的 2,620 次回测中，46 次出现低于 -100% 的月份，最差为 -168.9%。这些回测使用的账户配置禁止杠杆，并设置了本应触发平仓的空头维持保证金。
+    """
+    with pytest.raises(ValueError, match="lose more than the whole account"):
+        _vectorized_long_short(short_weight=-0.5, short_outcome=_PANEL_MAX_FWD_RET_1M)
+
+
+def test_a_long_book_at_the_panels_worst_outcome_is_bounded_and_runs() -> None:
+    """在此面板的最差收益下，全额投资的多头组合也达不到 -100% 的亏损，不应被拦截。
+
+    两只标的都按 0.5 权重做多，即使同时取面板最差前向收益，组合单期损失也只有约 96.1%，是持仓可以实现的损失。
+    """
+    out = _vectorized_long_short(short_weight=0.5, short_outcome=_PANEL_MIN_FWD_RET_1M)
+    assert out["daily_returns"].height == 3
+    worst = out["daily_returns"]["daily_return"].min()
+    assert -1.0 < worst < -0.4, worst

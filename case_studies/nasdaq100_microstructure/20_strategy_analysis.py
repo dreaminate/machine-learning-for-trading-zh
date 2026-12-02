@@ -796,6 +796,9 @@ headline = pl.DataFrame(
 print("Rank-1 headline metrics with 95% CIs:")
 print(headline)
 
+# %% [markdown]
+# 表中的 Sharpe、Sortino 和 Calmar 都已年化；三个 DSR 和预期最大 Sharpe 则按注册表中的日频单位显示。将后四项乘以 252 的平方根，再与 Sharpe 行比较。符号和 p 值不受换算影响。
+
 # %%
 # 森林图：所选配置路径的指标及其置信区间条和参考线
 ew_val = load_benchmark_metrics(CASE_STUDY, PRIMARY_LABEL, period="validation")
@@ -907,8 +910,7 @@ show_with_alt(
 # 该指标使用三个输入：搜索样本组中的变体数量、收益分布形状和记录长度。三者都会打印出来，而非默认假设；
 # 尤其是变体数量会决定校正幅度，若数量中静默包含已选配置的重复项，就会夸大校正。
 #
-# 配套指标是要让当前大小的结果能够与零区分开来所需的记录长度。若所需长度超过现有历史数据，
-# 无论点估计如何，准确的结论都应是当前窗口无法回答这个问题。
+# 另一个要看的量是区分当前结果与零所需的业绩记录长度。如果所需记录比已有历史更长，无论点估计是多少，这段窗口都不足以作出判断。
 
 # %% [markdown]
 # <a id="4-risk-and-drawdown-analysis"></a>

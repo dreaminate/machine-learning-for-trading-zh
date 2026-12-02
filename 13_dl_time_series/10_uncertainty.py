@@ -63,6 +63,7 @@ from utils.reproducibility import set_global_seeds
 from utils.style import (  # 导入时通过 COLORS 启用 ml4t Plotly 模板
     COLORS,
     show_plotly_with_alt,
+    style_subplot_titles,
 )
 
 # %% tags=["parameters"]
@@ -537,6 +538,7 @@ fig.update_layout(
     title_text="MC Dropout: predicted spread against error, and against the return scale",
     showlegend=True,
 )
+style_subplot_titles(fig)
 show_plotly_with_alt(
     fig,
     "Two panels. The left scatters absolute prediction error against the predicted "
@@ -781,6 +783,7 @@ fig.update_layout(
     height=400,
     title_text="Individual ensemble members, and the distribution of their disagreement",
 )
+style_subplot_titles(fig)
 show_plotly_with_alt(
     fig,
     "Two panels. The left plots each ensemble member's predictions over a slice of "
@@ -859,6 +862,7 @@ fig.update_layout(
     height=400,
     title_text="Predicted uncertainty against absolute error, for both methods",
 )
+style_subplot_titles(fig)
 show_plotly_with_alt(
     fig,
     "Two scatter panels on matching axes, absolute error against predicted standard "
@@ -1102,7 +1106,7 @@ filter_df = pl.DataFrame(filter_rows)
 filter_df
 
 # %% [markdown]
-# **解读**：上方的筛选表回答一个具体问题——剔除不确定性最高的四分位组能否提升 IC？对于校准良好的方法，预期结果是可以提升；但在当前信噪比下，实际变化方向和幅度会随运行而变化。重复运行后仍然成立的结果，是不确定性与误差相关性所揭示的校准情况：集成成员分歧比 MC Dropout 的 dropout 离散程度更可靠地跟踪误差。即使简单的四分位筛选只能让 IC 提升千分之几，集成结果仍支持基于仓位大小的应用（第 19 章）：敞口应与集成不确定性成反比。
+# **解读**：上面的筛选表回答了一个具体问题：剔除不确定性最高的四分之一后，IC 会提高吗？对校准良好的方法，预期答案是肯定的。不过在当前信噪比下，重跑得到的变化方向和幅度都可能不同。反复运行仍能观察到的是不确定性与误差之间的相关关系：与 MC Dropout 各次采样的离散程度相比，集成成员间的分歧更可靠地反映了预测误差。第 19 章的仓位管理可以利用这一排序，使敞口与集成不确定性成反比。依据来自不确定性与误差的相关关系。
 
 # %% [markdown]
 # <a id="where-this-connects"></a>

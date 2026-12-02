@@ -88,8 +88,7 @@ from utils.style import COLORS, show_with_alt
 # `LEE_MYKLAND_K` 是估计局部波动率所用窗口的 bar 数。检验要判断收益相对于*附近*波动率是否足够大，因此窗口既要足够
 # 长以便估计波动率，也要足够短以保持局部性。
 #
-# `JUMP_ALPHA` 是整个交易时段的显著性水平，而不是单根 bar 的显著性水平。一个交易时段包含数十根 bar；若每根 bar 都
-# 独立按该水平检验，仅凭偶然波动每天就可能标记出数个跳跃。下方计算的阈值会将整个交易时段的错误率控制在该水平。
+# `JUMP_ALPHA` 指定整个交易时段的显著性水平。一个时段包含数十根 bar，若每根 bar 都单独按这一水平检验，仅凭随机波动，每天也会出现数次误报。下文计算的阈值针对整个时段。只有随波动率窗口增大，实际误报率才趋近目标水平。第 3 节将测量窗口取 `LEE_MYKLAND_K` 时两者相差多少。
 
 # %% tags=["parameters"]
 SYMBOLS = ["AMD", "AMZN", "FB"]
@@ -220,6 +219,7 @@ annual_summary = (
         cont_vol_annual=(pl.col("bv_annual").sqrt()),
         rv_vol_annual=(pl.col("rv_annual").sqrt()),
     )
+    .sort("symbol")
 )
 annual_summary
 
@@ -229,7 +229,7 @@ annual_summary
 # ## 3. Lee–Mykland 跳跃检验
 #
 # Lee 与 Mykland（2008）提出的检验可将跳跃定位到具体 bar。对交易时段中的第 $i$ 根 bar
-#（该时段共包含 $n$ 根 bar），其标准化统计量为
+# （该时段共包含 $n$ 根 bar），其标准化统计量为
 # $$L_i = \frac{r_i}{\hat\sigma_i}, \qquad
 #   \hat\sigma_i^2 = \frac{1}{K-2}\sum_{j=i-K+2}^{i-1} |r_j|\,|r_{j-1}|,$$
 # 其中，$\hat\sigma_i$ 是用同一交易时段内此前 $K$ 个收益构造的局部双幂波动率。
@@ -245,6 +245,8 @@ annual_summary
 # 其中 $\beta^*(\alpha) = -\log(-\log(1-\alpha))$。多重检验负担由依赖 $n$ 的常数吸收，
 # 而不是使用临时设置的 Bonferroni 校正。Lee 与 Mykland 建议 $K \approx \sqrt n$；对每天
 # 78 根 5 分钟 bar，约为 9。这里使用 $K = 12$，窗口略为保守。
+#
+# Gumbel 极限假设局部波动率已知。取 $K = 12$ 时，估计只用到十个相邻收益绝对值的乘积，容易大幅低估波动率。这会使统计量的尾部比极限分布厚得多，被标记的 bar 也远多于 $\alpha$ 所暗示的数量。统计完真实数据中的标记数后，我们用模拟测量误报率。
 
 
 # %%
@@ -307,9 +309,47 @@ jumps = flagged.filter(pl.col("is_jump"))
 print(f"Bars per session (median): {N_PER_SESSION}")
 print(f"Lee–Mykland critical value at α={JUMP_ALPHA}: {threshold_used:.3f}")
 print(f"Jumps flagged: {jumps.height:,} across {flagged['symbol'].n_unique()} symbols")
-print(
-    f"Jumps per symbol-day: {jumps.height / max(1, flagged.group_by(['symbol', 'date']).len().height):.2f}"
+jumps_per_symbol_day = jumps.height / max(1, flagged.group_by(["symbol", "date"]).len().height)
+print(f"Jumps per symbol-day: {jumps_per_symbol_day:.2f}")
+
+# %% [markdown]
+# <a id="how-often-the-test-fires-on-sessions-without-jumps"></a>
+#
+# ### 没有跳跃的交易时段，检验多久会误报一次？
+#
+# 拒绝阈值根据渐近分布校准。在给定窗口和交易时段长度下，它实际达到什么水平，需要用数据检验。下面用同一个函数、阈值和窗口，检验一批波动率恒定、收益服从高斯分布且没有跳跃的模拟交易时段。这里的每个标记都是误报；至少有一根 bar 被标记的时段占比就是实测的族错误率，可以与 `JUMP_ALPHA` 比较。
+
+# %%
+N_NULL_SESSIONS = 5_000
+null_rng = np.random.default_rng(7)
+null_returns = pl.DataFrame(
+    {
+        "symbol": "NULL",
+        "date": np.repeat(np.arange(N_NULL_SESSIONS), N_PER_SESSION),
+        "log_return": null_rng.standard_normal(N_NULL_SESSIONS * N_PER_SESSION),
+    }
 )
+null_flags = (
+    lee_mykland_jumps_session(null_returns, k=LEE_MYKLAND_K, threshold=threshold_used)
+    .group_by("date")
+    .agg(pl.col("is_jump").sum())["is_jump"]
+    .to_numpy()
+)
+null_flags_per_session = float(null_flags.mean())
+null_family_wise_rate = float((null_flags > 0).mean())
+print(f"Jump-free sessions simulated: {N_NULL_SESSIONS:,} of {N_PER_SESSION} returns")
+print(f"Flags per jump-free session: {null_flags_per_session:.2f}")
+print(
+    f"Jump-free sessions with at least one flag: {null_family_wise_rate:.1%} "
+    f"(target α = {JUMP_ALPHA:.0%})"
+)
+print(
+    f"Real-data jumps per symbol-day above the jump-free rate: "
+    f"{jumps_per_symbol_day - null_flags_per_session:.2f} of {jumps_per_symbol_day:.2f}"
+)
+
+# %% [markdown]
+# 在这个窗口下，无跳跃时段中至少有一次误报的比例远高于阈值所瞄准的 `JUMP_ALPHA`。因此，真实数据中的许多标记，即使没有跳跃也会出现。这些计数适合在同一规则下比较标的、日期和日内时段，不能直接用来估计实际发生了多少次跳跃。延长窗口能减少误报，代价是每个交易时段开头有更多 bar 无法检验。
 
 # %% [markdown]
 # <a id="4-how-often-do-jumps-fire-and-how-big-are-they"></a>
@@ -540,13 +580,7 @@ features.head(10)
 #
 # ## 小结
 #
-# - 已实现方差会吸收跳跃，因此高估扩散风险；双幂变差提供对跳跃稳健的连续方差估计，
-#   两者之差则度量跳跃贡献。
-# - Lee–Mykland 检验考虑多重检验，在期望意义上每天识别出经过校准的跳跃数量；它还能适应时变波动率，
-#   因而比固定阈值规则更适合跨市场状态比较。
-# - Lee–Mykland 跳跃率按日内时间的分布，在可检验窗口内显示出明显的收盘时段上升。每个交易时段
-#   前 `LEE_MYKLAND_K - 1` 个 bar 不能直接检验；各窗口比例见 §5 的打印结果。本 Notebook
-#   不对计划内新闻日作条件分析；§6 的日度方差分解显示跳跃贡献具有阶段性，但没有与外部
-#   新闻日历对齐。
-# - 上面写出的日度特征可接入第 7 章的跳跃条件标签与事件时间采样，以及第 8 章的
-#   波动率状态特征和特征分层。
+# - 已实现方差会吸收跳跃，因此高估扩散风险。双幂变差提供对跳跃稳健的连续方差估计，两者之差可用来衡量跳跃贡献。
+# - Lee–Mykland 检验能适应时变波动率，因此比固定阈值规则更适合跨市场状态比较。多重检验阈值只在渐近意义上控制族错误率。波动率窗口取 12 根 bar 时，无跳跃时段被误报的比例远高于 `JUMP_ALPHA`。第 3 节给出了基准误报频率，解读跳跃计数前应先扣除这一部分。
+# - 在可检验的日内区间中，Lee–Mykland 跳跃率在临近收盘时明显上升。每个时段开头的 `LEE_MYKLAND_K - 1` 根 bar 无法直接检验。各窗口的占比见 §5。此处没有按预定新闻发布日分组；§6 的日度方差分解显示跳跃贡献有时集中出现，但没有与外部新闻日历对齐。
+# - 上面写出的日度特征可用于第 7 章的跳跃条件标签与事件时间采样，以及第 8 章的波动率状态特征和特征分层。

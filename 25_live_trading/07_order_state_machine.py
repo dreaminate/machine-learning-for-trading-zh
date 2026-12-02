@@ -175,10 +175,13 @@ VALID_TRANSITIONS: dict[OrderState, dict[OrderEvent, OrderState]] = {
     OrderState.PENDING_NEW: {
         OrderEvent.ACKNOWLEDGE: OrderState.NEW,
         OrderEvent.REJECT: OrderState.REJECTED,
+        OrderEvent.PARTIAL_FILL: OrderState.PARTIALLY_FILLED,  # 成交回报先于确认到达
+        OrderEvent.FILL: OrderState.FILLED,  # 成交回报先于确认到达
     },
     OrderState.NEW: {
         OrderEvent.ACCEPT: OrderState.ACCEPTED,
         OrderEvent.REJECT: OrderState.REJECTED,
+        OrderEvent.PARTIAL_FILL: OrderState.PARTIALLY_FILLED,  # 部分成交先于受理到达
         OrderEvent.FILL: OrderState.FILLED,
         OrderEvent.CANCEL_REQUEST: OrderState.PENDING_CANCEL,
     },
@@ -477,15 +480,11 @@ try:
 except ValueError as e:
     print(f"  Error: {e}")
 
-# 创建新订单并尝试无效事件序列
+# 成交回报可能先于订单确认到达，状态机应接受这种消息顺序。
 order2 = Order(id="ORD-002", symbol="MSFT", side="sell", qty=50, order_type="market")
 print(f"\nOrder {order2.id} state: {order2.state.name}")
-
-try:
-    # 尝试在经纪商确认前成交
-    order2.apply_event(OrderEvent.FILL)
-except ValueError as e:
-    print(f"  Error: {e}")
+order2.apply_event(OrderEvent.FILL, {"qty": 50, "price": 415.20})
+print(f"  Fill before acknowledgment -> {order2.state.name}, filled {order2.filled_qty:g}")
 
 # 无效成交元数据必须保持原子性：拒绝操作后，状态、历史记录和成交统计都应保持不变。
 atomic_probe = Order(id="ORD-ATOMIC", symbol="SPY", side="buy", qty=10, order_type="limit")
@@ -511,7 +510,7 @@ assert after_invalid_fill == before_invalid_fill
 
 
 # %% [markdown]
-# 生命周期演示既展示了有效状态推进，也展示了对无效转换的明确拒绝。
+# 订单生命周期示例展示了正常的状态推进、成交回报先于确认到达，以及显式拒绝无效状态转移。ORD-002 已成交后才到达的确认没有带来新信息。订单既已越过该确认对应的状态，经纪商适配器便丢弃这条消息；若继续传递给状态机，终态 `FILLED` 会拒绝它。
 #
 # 状态机很有用，因为它能让运行错误无法被忽视：非法经纪商事件会变成明确异常，而非静默破坏状态。
 

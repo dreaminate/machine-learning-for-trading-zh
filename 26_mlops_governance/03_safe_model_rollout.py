@@ -27,13 +27,13 @@
 # - 不投入资金，让候选模型与已部署模型并行运行，并评估候选模型会持有的投资组合。
 # - 将晋级规则写成评估开始前就固定的阈值，使决策由规则作出，而非由查看结果的人决定。
 # - 检查候选模型交易的投资组合是否仍与其将要替换的模型属于同一类型，而非只看它是否取得更好的数字。
-# - 阅读候选模型未通过某项标准的门槛，并指出需要改变什么才能通过。
+# - 读懂候选模型未通过的晋级门槛，并指出要达到哪些条件才能通过。
 #
 # **影子模式**使用实时数据运行候选模型、记录其生成的交易，但不给它投入资金。这是利用模型未见数据进行评估的最低成本方式；代价是时间：影子窗口必须足够长，统计结果才有意义。
 #
 # 此处已部署模型是案例研究中的普通最小二乘拟合，候选模型是同一网格中的 Ridge 拟合。两个角色在计算任何性能数值前就已指定，且两个模型都从已保存的预测集读取，因此该比较不受 Notebook 偶然执行顺序的影响。
 #
-# 下方门槛有五项标准，候选模型必须全部通过。其结构本身就是本例的要点：不应部署的模型也可能满足任何单一标准；只有一个数字的规则最终会因噪声而晋级模型。
+# 下方门槛有六项标准，候选模型必须全部通过。不宜部署的模型也可能满足其中任意一项；只凭一个数字决定晋级，迟早会把噪声当成改进。
 
 # %%
 """安全的模型发布：在固定晋级门槛下以影子模式评估候选模型。"""
@@ -49,9 +49,11 @@
 #
 # **交易内容。** `TOP_K` 是每个交易时段多空组合每一侧持有的标的数量。两侧各持有 100 个标的的组合，每个交易时段至少需要 200 个标的参与排序；否则两条交易腿会选到相同资产，所有价差将趋近于零。下方的构建逻辑会对此报错，而不会静默继续。
 #
-# **晋级条件。** 五项阈值都在此处固定，先于任何一项的评估。
+# **晋级条件。** 六个阈值都在此处预先固定，然后才逐项评估。
 #
-# `MIN_SHARPE_IMPROVEMENT` 是可被视为有效的最小改善幅度。它不设为零，因为 63 个交易时段计算出的 Sharpe 估计值标准误约为 `sqrt(252/63)`，接近 2；两个模型之间较小的正向差异无法与噪声区分。凡有改善就晋级的门槛，约有一半时间会因噪声而晋级。
+# `MIN_SHARPE_IMPROVEMENT` 是最小效应量，表示年化 Sharpe 至少要提高多少，才值得承担替换在用模型的成本和风险。阈值由对换模收益的判断确定，先于数据评估。
+#
+# `MAX_P_VALUE` 检验另一件事：观测到的改善能否与噪声区分开。这里要衡量的是同一批交易时段上两个 Sharpe 比率之差的不确定性。单独看任一组合，用 63 个交易时段估算年化 Sharpe 的标准误都接近 `sqrt(252/63)`，约为 2。但两个组合若对同一组标的给出相近排名，大部分噪声便是共有的，做差时会相互抵消。因此检验对两条日收益序列同时重采样，始终将同一天的收益配对，重采样次数由 `N_BOOTSTRAP` 指定。噪声可能使增幅越过最小效应量；有统计显著性的增幅也可能小到不值得换模。两项条件都要满足。
 #
 # `MIN_OBSERVATION_SESSIONS` 是门槛作出决策所需的最短窗口，从而避免候选模型仅凭表现良好的两周就提前晋级。
 #
@@ -71,6 +73,8 @@ ROLLOUT_END = "2015-12-31"
 SHADOW_SESSIONS = 63
 TOP_K = 100
 MIN_SHARPE_IMPROVEMENT = 0.20
+MAX_P_VALUE = 0.10
+N_BOOTSTRAP = 2_000
 MIN_OBSERVATION_SESSIONS = 63
 MIN_SIGNAL_CORRELATION = 0.30
 MIN_POSITION_AGREEMENT = 0.30
@@ -93,6 +97,7 @@ import polars as pl
 import yaml
 from IPython.display import Markdown, display
 
+from case_studies.utils.uncertainty import compute_paired_uncertainty
 from utils.paths import get_case_study_dir, registry_readonly_uri
 from utils.reproducibility import set_global_seeds
 from utils.style import COLORS, FIGSIZE, add_message_title, format_pct_axis, show_with_alt
@@ -475,11 +480,40 @@ shadow_stats
 
 
 # %% [markdown]
+# <a id="test-the-difference-on-paired-sessions"></a>
+#
+# ### 用同一批交易日检验 Sharpe 差异
+#
+# 配对检验按连续交易时段组成的块重采样，两个组合使用同一组索引。每次都在同一批日期上比较两个模型，并记录 Sharpe 差。各次差值的离散程度衡量了此次比较的不确定性。这里采用双侧 p 值：将重采样差值减去它们的均值后，统计其中距零至少与观测差值一样远的比例。
+
+
+# %%
+paired_test = compute_paired_uncertainty(
+    shadow_pivot[candidate].to_numpy(),
+    shadow_pivot[incumbent].to_numpy(),
+    periods_per_year=TRADING_DAYS_PER_YEAR,
+    label=PRIMARY_LABEL,
+    n_boot=N_BOOTSTRAP,
+    seed=SEED,
+)
+print(
+    f"Sharpe difference {paired_test['sharpe_diff']:+.3f}, paired 95% interval "
+    f"[{paired_test['sharpe_diff_ci95_lo']:+.3f}, {paired_test['sharpe_diff_ci95_hi']:+.3f}], "
+    f"p = {paired_test['p_value']:.3f} "
+    f"(block length {paired_test['bootstrap_block_length']:.0f} sessions)"
+)
+print(
+    "Daily return correlation between the two books: "
+    f"{shadow_pivot[candidate].corr(shadow_pivot[incumbent]):.3f}"
+)
+
+
+# %% [markdown]
 # <a id="4-apply-the-promotion-gate"></a>
 #
 # ## 4. 应用晋级门槛
 #
-# 五项阈值都已在设置单元中固定，早于上方所有数值的计算。晋级要求五项全部满足；采用合取条件而非合成分数，是因为每项标准分别防范其他标准无法排除的不应部署情形：通过承担更多风险换来的 Sharpe 改善、落在估计自身噪声范围内的 Sharpe 改善，或者策略本身已经不同于交易团队批准的策略、但表现确有改善。
+# 六个阈值在设置单元中已经固定，当时还没有上面的结果。晋级要同时满足全部六项，因为任何一项都可能发现其他标准漏掉的问题：Sharpe 的提高可能换来了更大风险，也可能落在估计噪声以内；有时收益改善确实存在，但模型执行的策略已经偏离交易团队批准的策略。
 
 
 # %%
@@ -488,6 +522,7 @@ class PromotionCriteria:
     """候选模型离开影子模式必须通过的标准。"""
 
     min_sharpe_improvement: float = MIN_SHARPE_IMPROVEMENT
+    max_p_value: float = MAX_P_VALUE
     min_observation_sessions: int = MIN_OBSERVATION_SESSIONS
     min_signal_correlation: float = MIN_SIGNAL_CORRELATION
     min_position_agreement: float = MIN_POSITION_AGREEMENT
@@ -495,7 +530,7 @@ class PromotionCriteria:
 
 
 # %% [markdown]
-# 每个观测值都与预先声明的阈值比较。决策取决于五行标准是否全部满足，因此下表就是完整审计轨迹：读者可以看到哪项标准决定了结果，以及差距有多大。
+# 每个观测值都与事先声明的阈值比较。六行都通过，模型才能晋级。下表列出了完整依据，可以直接看到哪一项决定了结果，以及它离阈值还有多远。
 
 
 # %%
@@ -521,6 +556,12 @@ promotion_checks = pd.DataFrame(
             sharpe_improvement,
             criteria.min_sharpe_improvement,
             sharpe_improvement >= criteria.min_sharpe_improvement,
+        ),
+        (
+            "Sharpe difference p-value",
+            paired_test["p_value"],
+            criteria.max_p_value,
+            paired_test["p_value"] <= criteria.max_p_value,
         ),
         (
             "Observation sessions",
@@ -553,9 +594,9 @@ promotion_checks
 
 
 # %% [markdown]
-# 决策由五行标准的结果决定。它从表格中读取，而不是手动写入，因此针对重建后的案例研究重跑时，会报告该案例研究实际产生的结果。
+# 晋级决定直接读取表中六行的结果。案例数据重建后重新运行，报告就会反映新数据实际产生的决定。
 #
-# 阅读决策行前，先留意表中的两项结果。信号相关性和持仓一致度都很高，说明候选模型只是对现有模型做了小幅调整，而非一个不同的模型；因此第三和第四项标准在这里没有发挥作用。这是常见情况：这两项标准用于筛查来自不同模型族的候选模型，而对同一模型族中的候选模型没有额外成本。
+# 读最终决定之前，先看信号相关性和持仓一致度。两者都很高，表明这个候选模型只是对现有模型的小幅调整。这也是常见情形：这两项检查主要用来识别出自不同模型家族的候选模型，对这里相近的两个模型不会构成障碍。
 #
 # 两个组合在此窗口内都亏损。两个负 Sharpe 之间仍然可能存在 Sharpe 改善，但这并不能证明任一模型值得部署。此门槛不判断现有模型是否应该继续运行；这是另一个问题，晋级门槛并不适合回答。
 
@@ -587,7 +628,7 @@ required {criteria.min_sharpe_improvement:.2f}.
 #
 # ## 5. 查看门槛所依据的结果
 #
-# 两个面板分别回答不同问题。第一个展示两个组合在影子窗口内的表现，读者应先查看它，再接受从该窗口计算出的任何汇总统计量。第二个面板将观测到的 Sharpe 差异与用于评估它的阈值并列，因为哪条曲线最终更高，并不是晋级门槛实际比较的内容。
+# 两幅图回答不同的问题。第一幅给出两个组合在影子窗口中的实际表现，便于读者先了解汇总统计量的来源。第二幅将观测到的 Sharpe 差及其配对区间与晋级阈值并列。晋级判断关注的是差值能否过关，单看期末哪条曲线更高无法回答这个问题。
 
 
 # %%
@@ -635,16 +676,20 @@ def draw_shadow_panel(ax) -> None:
 
 
 # %% [markdown]
-# 第二个面板将观测到的 Sharpe 改善幅度与要求的门槛直接比较。
+# 第二幅图把观测到的 Sharpe 改善与晋级阈值直接比较。误差线是上面报告的配对区间；如果它延伸到零以下，数据就不能排除候选模型表现更差的可能。
 
 
 # %%
 def draw_hurdle_panel(ax) -> None:
     """将观测到的 Sharpe 改善幅度与固定晋级门槛进行比较并绘图。"""
+    interval = (paired_test["sharpe_diff_ci95_lo"], paired_test["sharpe_diff_ci95_hi"])
     ax.barh(
         ["Observed lift"],
         [sharpe_improvement],
+        xerr=[[sharpe_improvement - interval[0]], [interval[1] - sharpe_improvement]],
         color=COLORS["blue"],
+        ecolor=COLORS["neutral"],
+        capsize=6,
         height=0.45,
     )
     ax.axvline(
@@ -656,7 +701,7 @@ def draw_hurdle_panel(ax) -> None:
     )
     ax.annotate(
         f"{sharpe_improvement:.3f}",
-        (sharpe_improvement, 0),
+        (sharpe_improvement, 0.3),
         xytext=(4, 0),
         textcoords="offset points",
         va="center",
@@ -665,19 +710,23 @@ def draw_hurdle_panel(ax) -> None:
     add_message_title(
         ax,
         "Observed Sharpe difference against the required threshold",
-        subtitle="Candidate minus incumbent, annualized over the shadow window",
+        subtitle=(
+            "Candidate minus incumbent, annualized over the shadow window, "
+            "with its paired 95% interval"
+        ),
     )
     ax.set_xlabel("Annualized Sharpe improvement")
-    ax.set_xlim(
-        min(0.0, sharpe_improvement * 1.15),
-        max(criteria.min_sharpe_improvement, sharpe_improvement) * 1.15,
-    )
+    low = min(0.0, interval[0])
+    high = max(criteria.min_sharpe_improvement, interval[1])
+    margin = 0.1 * (high - low)
+    ax.set_xlim(low - margin, high + margin)
+    ax.axvline(0.0, color=COLORS["neutral"], linewidth=0.8)
     ax.set_ylim(-0.7, 0.7)
     ax.legend(loc="upper right")
 
 
 # %% [markdown]
-# 将两个面板并排绘制，使表现路径及其支持的决策呈现在同一页中。
+# 上半图按日期展示影子窗口内的累计净收益。灰色实线代表现有模型，蓝色虚线代表候选模型，纵轴为百分比。下半图的横条标出候选模型的年化 Sharpe 增幅，误差线给出上文计算的配对 bootstrap 置信区间。细竖线表示零，竖直虚线标出晋级所需的最小增幅。
 
 
 # %%
@@ -696,7 +745,8 @@ show_with_alt(
     "Two stacked panels. Upper: cumulative net return over the shadow window for the "
     "incumbent as a solid grey line and the candidate as a dashed blue line, both as "
     "percentages against a date axis. Lower: a single horizontal bar giving the candidate's "
-    "annualized Sharpe improvement over the incumbent, annotated with its value, against a "
+    "annualized Sharpe improvement over the incumbent, annotated with its value, with an "
+    "error bar spanning its paired-bootstrap 95% interval, a thin vertical line at zero and a "
     "dashed vertical line at the threshold promotion requires.",
 )
 
@@ -707,10 +757,10 @@ show_with_alt(
 # ## 要点总结
 #
 # 1. 在评估运行前写下晋级规则。查看结果后再选择的阈值就不再是真正的阈值；只有 Notebook 中先定义规则、后读取结果的执行顺序能确保二者不混淆。
-# 2. 要求达到最低效果，而非仅要求改善为正。63 个交易时段的年化 Sharpe 估计标准误约为 2，因此只要有所改善就晋级的门槛，约有一半会因抽样噪声而晋级。
+# 2. 分别检查改善幅度是否值得换模、观测到的差异能否与噪声区分。最小效应量回答前一个问题。后一个问题要检验配对差值：两个组合若对同一批标的给出近似排名，其估计误差也大多相同。两者 Sharpe 差的噪声远小于任一 Sharpe 的噪声，不配对的检验很难看出这种差异。
 # 3. 检查候选模型是否仍属于同一策略。候选模型评分与现有模型相关、投资组合与现有组合重叠，才可称为模型升级；若不满足这些条件，即使同样的数字更好，也代表不同的风险敞口，应由人决定是否采用。
 # 4. 让每个模型承担自身的换手成本。候选模型可能通过更频繁交易取得更好的毛收益，却得到更差的净收益；晋级门槛必须评估净收益。
-# 5. 让候选模型留在影子模式本身就是一个完整结果，而非推迟决定。任何一项标准未满足，就无需进入分阶段发布或 A/B 测试；候选模型可继续无资金运行，直到满足条件或被撤回。
+# 5. 让候选模型留在影子模式本身就是一个完整结果。任何一项标准未满足，就无需进入分阶段发布或 A/B 测试；候选模型可继续无资金运行，直到满足条件或被撤回。
 #
 # **已知限制**
 #

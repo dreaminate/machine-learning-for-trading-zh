@@ -162,7 +162,7 @@ def create_sequences_multi_asset(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """为多资产学习构造带标的追踪的序列。
 
-    为每个标的分别构造滑动窗口序列，再在保留标的身份的前提下将它们合并。
+    先按标的分别构造滑动窗口，再合并样本并保留标的身份。每个窗口包含截至目标日期所在行的 `lookback` 行，包括该行。
 
     参数：
         df：包含特征、目标、标准时间列和资产标的数据框。
@@ -192,15 +192,20 @@ def create_sequences_multi_asset(
     for symbol in symbols:
         sym_df = df.filter(pl.col(symbol_col) == symbol).sort(timestamp_col)
 
-        if len(sym_df) < lookback + 1:
+        # 从第 0 行到第 lookback - 1 行恰好构成一个窗口，日期取最后一行。
+        if len(sym_df) < lookback:
             continue
 
         features = sym_df.select(feature_cols).to_numpy()
         targets = sym_df[target_col].to_numpy()
         timestamps = sym_df[timestamp_col].to_numpy()
 
-        for i in range(lookback, len(features)):
-            X_list.append(features[i - lookback : i])
+        # 窗口终点是目标所在行。
+        # `targets[i]` 是标记在 i 上的前向收益，预测当时已能观测到 i 行特征。
+        # 比较用的 Ridge 基准展平同一窗口，表格模型直接使用 i 行，Darts 预测器也读取截至 i 的序列。
+        # 切片 [i - lookback, i) 会少读一期。
+        for i in range(lookback - 1, len(features)):
+            X_list.append(features[i - lookback + 1 : i + 1])
             y_list.append(float(targets[i]))
             dates_list.append(timestamps[i])
             symbols_list.append(symbol)
@@ -257,15 +262,17 @@ def create_patched_sequences_multi_asset(
     for symbol in symbols:
         sym_df = df.filter(pl.col(symbol_col) == symbol).sort(timestamp_col)
 
-        if len(sym_df) < lookback + 1:
+        # 从第 0 行到第 lookback - 1 行恰好构成一个窗口，日期取最后一行。
+        if len(sym_df) < lookback:
             continue
 
         features = sym_df.select(feature_cols).to_numpy()
         targets = sym_df[target_col].to_numpy()
         timestamps = sym_df[timestamp_col].to_numpy()
 
-        for i in range(lookback, len(features)):
-            seq = features[i - lookback : i]
+        # 与 create_sequences_multi_asset 对齐，窗口包含第 i 行。
+        for i in range(lookback - 1, len(features)):
+            seq = features[i - lookback + 1 : i + 1]
             patched = seq.reshape(n_patches, patch_size * len(feature_cols))
             X_list.append(patched)
             y_list.append(float(targets[i]))

@@ -616,6 +616,12 @@
     N_HEADS: 2
     N_LAYERS: 1
   timeout: 300
+# 第 13 章有六个 Notebook 使用 dl_sequences.py 构造窗口。
+# 它们都导入 torch，但未声明 PUBLISHED_DEVICE，nb-run 无法判断是否需要 GPU，过去每次都会警告。
+# 2026-10-23 在 RTX 3090 上依次完整重跑六个 Notebook，每 5 秒用 nvidia-smi 采样，扣除其他任务空闲时占用的 2,209 MiB。
+# 06_tsmixer 占 3,307 MiB（Darts 和 lightning，占用最高），10_uncertainty 占 1,696，04_transformers 占 1,487，07_mamba_ssm 占 1,119，05_tcn 约占 1,050，08_cnn_image_encoding 占 962。
+# 声明值是在峰值上计入 CUDA 上下文和分配器碎片后向上取整的结果。
+# 这些数值对应章节预设；上方 CI 参数训练的模型要小得多。
 13_dl_time_series/04_transformers:
   parameters:
     BATCH_SIZE: 64
@@ -626,6 +632,7 @@
     N_LAYERS: 1
     PATCH_SIZE: 6
   timeout: 300
+  vram_gb: 3
 13_dl_time_series/05_tcn:
   parameters:
     BATCH_SIZE: 64
@@ -633,6 +640,7 @@
     LOOKBACK: 12
     N_CHANNELS: 16
   timeout: 300
+  vram_gb: 3
 13_dl_time_series/06_tsmixer:
   parameters:
     BATCH_SIZE: 64
@@ -641,6 +649,7 @@
     LOOKBACK: 12
     N_LAYERS: 1
   timeout: 300
+  vram_gb: 5
 13_dl_time_series/07_mamba_ssm:
   parameters:
     BATCH_SIZE: 64
@@ -653,6 +662,7 @@
     MAX_VAL_SAMPLES: 2000
     N_LAYERS: 1
   timeout: 300
+  vram_gb: 3
 13_dl_time_series/08_cnn_image_encoding:
   parameters:
     BATCH_SIZE: 64
@@ -663,6 +673,7 @@
     MAX_TRAIN_SAMPLES: 5000
     MAX_VAL_SAMPLES: 2000
   timeout: 300
+  vram_gb: 3
 13_dl_time_series/09_foundation_models:
   parameters:
     BATCH_SIZE: 64
@@ -684,6 +695,7 @@
     MC_SAMPLES: 5
     N_ENSEMBLE: 2
   timeout: 300
+  vram_gb: 3
 13_dl_time_series/11_library_landscape:
   parameters:
     BATCH_SIZE: 64
@@ -1337,22 +1349,20 @@
   # 不同股票少于 2 * TOP_K，build_portfolio_stream 就会抛出异常。只有同步扩大 fixture 股票池时，
   # 才能调高该值。
   #
-  # 按 02 中说明的原因覆盖 CANDIDATE_CONFIG：fixture 所含的线性模型网格子集不同，其中没有
-  # ridge_a100.0。生产默认候选项展示了该门槛要检查的情况——改善为正，但未达到要求的阈值——因此
-  # 此处要覆盖的是另一条分支：候选项满足全部五项标准。
+  # 覆盖 CANDIDATE_CONFIG 的原因见 02。
+  # 夹具只包含线性网格的一部分，其中没有 ridge_a100.0。
+  # 生产默认候选模型达不到最小效应量；ridge_a10000000.0 则覆盖另一种暂缓晋级的情形：增幅达到了最小效应量，配对检验却无法将它与噪声区分开。
   #
-  # 满足这些条件的是 ridge_a10000000.0。2026-09-10 使用已提供的 fixture、TOP_K 为 10 时测得，
-  # 它在完整的 63 个交易日上满足全部五项提升条件：Sharpe 提升为 +3.49，高于 0.20；信号相关性为
-  # 0.368、仓位一致率为 0.341，均高于各自的 0.30；回撤比率为 0.58，评判阈值为 1.25。需要关注
-  # 的是两项相似性标准：它们分别只高出 0.068 和 0.041，因此 fixture 重建时最先可能失效。上一个
-  # 固定配置 ridge_a100000.0 的 Sharpe 提升为 +0.18，低于要求的 0.20；它与生产候选项失败的
-  # 标准相同、方向也相同，因此 CI 重复覆盖了拒绝分支，却完全没有覆盖提升分支。在 fixture 剩余的
-  # 线性配置中，ols 是现有模型；ridge_a0.001 虽有注册表行，但其预测 parquet 从未被采样，因此
-  # 无法解析出任何结果。
+  # 2026-11-29 在带 `ci` 标签的夹具上设 TOP_K: 10，测得完整 63 个交易时段的 Sharpe 增幅为 +3.49（阈值 0.20），配对 p 值为 0.107（上限 0.10），两个组合日收益的相关系数为 0.43，配对 95% 区间为 [-0.53, +7.96]。
+  # 信号相关性为 0.368，持仓一致度为 0.341，两者的下限均为 0.30；回撤比为 0.58，上限为 1.25。
+  # 只有 p 值未达标，所以维持影子运行。
+  # 加入配对检验前，该候选模型会晋级。
+  # 夹具中的其他线性配置也无法同时满足六项标准：ols 是现有模型，ridge_a100000.0 的 Sharpe 仅改善 +0.18，ridge_a0.001 虽有注册记录但没有采样对应的预测 parquet。
+  # 晋级分支由 tests/test_ch26_promotion_needs_a_significant_paired_difference.py 覆盖。
   #
-  # 无论是此 notebook 还是 harness，都没有断言最终判定结果；因此 fixture 重建若改变该模型的预测，
-  # CI 覆盖的分支就会静默变化。重建后重新测量；如果上述余量已消失，就从重建后 fixture 所含的
-  # 线性配置中重新选择候选项。
+  # Notebook 和测试框架均未断言最终决定，因此重建夹具若改变预测值，CI 覆盖的分支也可能悄然改变。
+  # p 值离阈值只有 0.0075，最可能先跨过阈值。
+  # 重建后应重新测量；若上述差距已消失，再从新夹具中的线性配置重选。
   parameters:
     TOP_K: 10
     CANDIDATE_CONFIG: ridge_a10000000.0
