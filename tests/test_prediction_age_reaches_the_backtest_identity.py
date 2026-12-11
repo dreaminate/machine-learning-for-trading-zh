@@ -1,10 +1,24 @@
-"""预测时效上限会改变回测结果，因此必须反映在身份中。
+"""A bound on prediction age changes the result, so it has to change the identity.
 
-ml4t/agent-workspace#1135。`17_costs.py` 会通过向后 as-of join，将分钟级预测对齐到更粗粒度的 bar 上。该联接只会在标的序列开始之前产生空值，因此删除空值只会裁去前缘，不会处理其他部分：标的序列*结束*之后的每根 bar 都会在面板剩余期间继续沿用其最后一次评分。该注册表的 `fwd_dir_15m` 预测测量显示，113 个标的中有 11 个在样本中途停止，联接产生的最长匹配为 252 个交易时段，即整个面板长度。
+`17_costs.py` aligns minute predictions onto coarser bars with a
+backward as-of join. That join produces a null only *before* a symbol's series begins, so
+dropping nulls trims the leading edge and nothing else: every bar after a symbol's series
+*ends* reuses its last score for as long as the panel runs. Measured on this registry's
+`fwd_dir_15m` predictions, eleven of 113 symbols stop mid-sample and the oldest match the
+join produced was 252 sessions - the whole panel.
 
-限制预测时效会改变回测使用的数据，但不会改变 `prediction_hash` 或策略规格。因此，若不作声明，有限时效和无限时效的运行会得到相同哈希，后者就会读取前者的结果。这与 ml4t/agent-workspace#911 完全相同，只是发生在上一层：当时缩减的是价格面板，此处缩减的是对齐后的预测；两种情况下，调用方都必须在计算哈希前声明所作的缩减。
+Bounding that age fixes what the backtest is computed from and touches neither
+`prediction_hash` nor the strategy spec, so without a declaration a bounded run and an
+unbounded one hash alike and the second is served the first's result. That is
+the MAX_SYMBOLS defect exactly, one level over: there the reduction was the price panel,
+here it is the aligned predictions, and in both the caller has to declare what it did before
+it hashes.
 
-`prediction_age_declaration` 会构建声明，而 `build_backtest_spec(prediction_age=...)` 会将其放在 `strategy.signal` 中，并整体纳入哈希。如果调用方没有声明任何时效上限，就会生成与该参数存在前完全相同的规格，因此所有已登记回测的身份保持原样；前两项测试会分别验证这两个方面。
+`prediction_age_declaration` builds the declaration and
+`build_backtest_spec(prediction_age=...)` puts it in `strategy.signal`, which is hashed
+whole. A caller that declares nothing produces the spec it produced before the parameter
+existed, which is what leaves every registered backtest at the identity it was written
+under - the first two tests hold both halves of that.
 """
 
 from __future__ import annotations

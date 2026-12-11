@@ -1,9 +1,13 @@
-"""能够区分从未触发的 risk overlay 和从未安装的 risk overlay。
+"""A risk overlay that never fired is distinguishable from one never installed.
 
-ml4t/agent-workspace#1051。注册表只记录 `num_trades` 和绩效指标，因此读者比较 overlay 与其应用策略时，若结果有差异可以推断
-“控制已生效”，但若结果相同则无法得知任何信息。`rules/notebook-standards.md` C17 记录了隐藏在此现象背后的故障：
-有 56 条已登记的 `crypto_perps_funding/16_risk_management` 结果，其 Sharpe、drawdown 和交易次数与未保护组合逐位相同；
-原因是配置以引擎无法读取的形式声明了控制项，实际上没有安装任何控制。
+The registry carried `num_trades` and the performance
+metrics and nothing else, so a reader comparing an overlay against the strategy
+it was laid on could conclude "the control acted" from a difference and nothing
+at all from a match. `rules/notebook-standards.md` C17 records the failure that
+hides behind that: 56 registered `crypto_perps_funding/16_risk_management`
+results whose Sharpe, drawdown and trade count matched the unprotected book in
+every digit, because the configuration declared its controls in a shape the
+engine does not read and nothing was installed.
 """
 
 from __future__ import annotations

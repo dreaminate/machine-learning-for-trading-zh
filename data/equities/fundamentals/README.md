@@ -77,8 +77,8 @@ $ML4T_DATA_PATH/equities/fundamentals/
 │       └── reference/
 │           └── all_8k_filings.parquet
 └── xbrl/
-    ├── fundamentals.parquet                 # CIK × 季度 × 概念面板
-    └── filing_dates/CIK{cik}.parquet        # 每个 CIK 的 accession 到 filing_date 缓存
+    ├── fundamentals.parquet                 # CIK × 季度 × 财务概念面板
+    └── filing_dates/CIK{cik}.parquet        # 各 CIK 的申报编号、日期与表型缓存
 ```
 
 <a id="loading"></a>

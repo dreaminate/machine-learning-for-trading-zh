@@ -10,12 +10,12 @@ consequences are repairable in place, without regenerating the fixture:
   ``f6bd7cd2d208`` registers 2104 IC days against a parquet holding 66, and
   ``08_signal_method_comparison::validate_prediction_set`` rejects the pair - correctly.
   Recomputing the row from the shipped parquet makes the fixture internally consistent
-  at whatever scale it ships (ml4t/agent-workspace#286).
+  at whatever scale it ships.
 
 * **Artifact directories nothing can reach.** A ``run_log/predictions/<hash>/`` with no
   ``prediction_sets`` row is addressable by nothing: every reader resolves a hash out of
   the registry. These are what a re-sample leaves behind when it rewrites the registry
-  after a generation wrote artifacts (ml4t/agent-workspace#1081).
+  after a generation wrote artifacts.
 
 What it deliberately does not do is invent rows for the 97.7% of registered predictions
 whose artifact the fixture has never held. Those rows are the replay surface the
@@ -34,11 +34,15 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+
+try:
+    from tests.fixture_registry import remove_unaddressed_run_dirs, unaddressed_run_dirs
+except ModuleNotFoundError:
+    from fixture_registry import remove_unaddressed_run_dirs, unaddressed_run_dirs
 
 DEFAULT_INTERMEDIATES = Path.home() / "ml4t" / "test-data" / "intermediates"
 
@@ -185,10 +189,10 @@ def reconcile(case_dir: Path, *, apply: bool) -> dict:
     shipped = shipped_predictions(case_dir)
     # 在删除任何内容之前计数。若在删除后再报告目录树，描述的将是修复结果，而不是发现的问题；后者才是 --report 模式要说明的内容。
     dirs = prediction_dirs(case_dir)
+    orphans = unaddressed_run_dirs(case_dir)
     db = sqlite3.connect(str(db_path))
     try:
         registered = {row[0] for row in db.execute("SELECT prediction_hash FROM prediction_sets")}
-        orphans = sorted(set(dirs) - registered)
         unbacked = len(registered - set(shipped))
         recomputed, failed = [], {}
         for prediction_hash in sorted(set(shipped) & registered):
@@ -212,15 +216,14 @@ def reconcile(case_dir: Path, *, apply: bool) -> dict:
     finally:
         db.close()
     if apply:
-        for prediction_hash in orphans:
-            shutil.rmtree(case_dir / "run_log" / "predictions" / prediction_hash)
+        remove_unaddressed_run_dirs(case_dir)
     return {
         "status": "ok",
         "dirs": len(dirs),
         "shipped": len(shipped),
         "registered": len(registered),
         "recomputed": len(recomputed),
-        "orphan_dirs": len(orphans),
+        "orphan_dirs": sum(len(names) for names in orphans.values()),
         "rows_without_a_shipped_artifact": unbacked,
         "failed": failed,
     }

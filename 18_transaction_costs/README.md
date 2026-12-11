@@ -109,6 +109,31 @@ uv run python 18_transaction_costs/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "18_transaction_costs"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [交易成本：价差、滑点与市场冲击](https://ml4trading.io/primer/trading-costs-spread-slippage-and-market-impact/)
+
+**进阶**
+
+- [执行损耗与交易成本分析](https://ml4trading.io/primer/implementation-shortfall-and-transaction-cost-analysis/)
+- [适合具体交易工具的交易成本模型](https://ml4trading.io/primer/instrument-appropriate-transaction-cost-models/)
+- [用换手率诊断策略对成本的承受力](https://ml4trading.io/primer/turnover-as-a-cost-survival-diagnostic/)
+
+**高级**
+
+- [Almgren–Chriss 最优执行](https://ml4trading.io/primer/almgren-chriss-optimal-execution/)
+- [缺乏弹性的市场与资金流驱动的价格](https://ml4trading.io/primer/inelastic-markets-and-flow-driven-prices/)
+- [平方根市场冲击与参与率成本模型](https://ml4trading.io/primer/square-root-market-impact-and-participation-based-cost-models/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

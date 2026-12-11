@@ -12,7 +12,7 @@
 - **来源**：Databento 的 CME `GLBX.MDP3` 数据集。
 - **覆盖区间**：2011-01-01 至今，提供小时频 OHLCV 与日频聚合数据。
 - **品种**：30 个，覆盖股指、能源、金属、谷物、软商品、利率和货币。
-- **期限**：每个品种包含 V0（front month，近月）、V1 和 V2。
+- **合约排名**：每个品种包含成交量排名 V0、V1 和 V2，期限曲线需按合约月份另行排序。
 - **磁盘占用**：总计约 400 MB，包括小时频 Hive 分区和日频汇总数据。
 - **运行时间**：完整刷新约 20-40 分钟。Databento API 响应较快，主要耗时来自下载量，而非请求限流。
 - **API 密钥**：需要 `DATABENTO_API_KEY`。
@@ -46,15 +46,20 @@ uv run python data/futures/market/download.py                        # 完整下
 uv run python data/futures/market/download.py --product ES --product NQ
 uv run python data/futures/market/download.py --start-date 2020-01-01 --end-date 2023-12-31
 
-# 单个合约（ES 和 CL），02_futures_continuous 需要这些数据重建移仓过程。
-# download.py 只获取已经完成移仓拼接的连续序列，
-# 因此无法用这些连续序列讲解移仓过程。
+# 单独的 ES 和 CL 合约供 06_futures_continuous 重建换月。
+# download.py 获取的连续序列已经换月，无法从中演示换月过程。
 
 uv run python data/futures/market/databento_individual.py --estimate
 uv run python data/futures/market/databento_individual.py              # ES 与 CL
 uv run python data/futures/market/databento_individual.py --product ES
 
-# === 持仓数据（CFTC CoT，免费，周频）===
+# 每年一个合约定义快照，包含代码、到期日、乘数和最小价格变动。
+# 06_futures_continuous 使用其中的到期日期，下载约需几美分。
+
+uv run python data/futures/market/databento_individual.py --definitions --estimate
+uv run python data/futures/market/databento_individual.py --definitions
+
+# CFTC CoT 持仓数据，免费、周频。
 
 uv run python data/futures/positioning/cot_download.py               # 全部品种，2020 年至今
 uv run python data/futures/positioning/cot_download.py --products ES,NQ,CL,GC --start-year 2010
@@ -65,10 +70,11 @@ uv run python data/futures/positioning/cot_download.py --products ES,NQ,CL,GC --
 ```
 market/
 ├── continuous/
-│   ├── hourly/product=<PROD>/year=<YYYY>/data.parquet   # Databento 原始小时频数据
-│   └── daily/continuous_daily.parquet                   # 按交易时段对齐的日频数据
-├── individual/{PRODUCT}/data.parquet                    # 单份合约移仓演示数据
-└── config.yaml                                          # 品种列表、期限与 Databento 代码
+│   ├── hourly/product=<PROD>/year=<YYYY>/data.parquet   # raw from Databento
+│   └── daily/continuous_daily.parquet                   # session-aligned daily
+├── individual/{PRODUCT}/data.parquet                    # 单合约换月演示
+├── contract_definitions.parquet                         # 单独合约的到期日期
+└── config.yaml                                          # 品种、成交量排名及 Databento 代码
 positioning/
 └── cot/{PRODUCT}.parquet                                # CFTC 交易者持仓报告
 ```

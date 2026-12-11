@@ -70,16 +70,12 @@ study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKS
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 bt_config = get_backtest_config(CASE_STUDY_ID)
 
-# `MAX_SYMBOLS` 会缩小本次运行使用的价格面板，但该参数没有传入 `backtest_hash`：同一留出预测上的缩减运行与完整运行哈希相同，
-# 第二次运行会复用第一次运行的结果（ml4t/agent-workspace#911）。`14_backtest` 和 `15_portfolio_management` 会将交易股票池写入所构建的规格，
-# 从而为缩减运行建立独立身份；本笔记本则通过 `ensure_backtest_spec` 继续使用所选配置的规格，而该函数没有股票池参数，
-# 因此无法在此为缩减运行建立独立身份。在规范层级，正确做法只有拒绝；这在此处尤其重要，因为这是本案例声明为未见过的唯一窗口，
-# 且只允许一条回测。若将缩减结果注册到该窗口，之后就无法再将它与声明组合的结果区分开来。
+# `MAX_SYMBOLS` 缩小留出回测的价格面板却不改变身份，会复用完整或缩小运行的另一份结果。`14_backtest`、`15_portfolio_management` 能在新建规格中声明范围；这里通过 `ensure_backtest_spec` 沿用选中配置的规格，无对应入口。因此规范层拒绝缩小运行。留出窗口只报告一个回测，一旦把窄范围结果写入，就无法再与声明的组合区分。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 
@@ -178,13 +174,13 @@ if match is None:
             "holds none at all. Run 18_holdout_predictions first; this notebook does not fit."
         )
     elif same_config:
-    # 配置本身仍是已经拟合过的那个，变化的是训练身份——它与本笔记本刚派生出的身份不同。
-    # 选择没有变化；变化的是派生结果：留出规格、据以构建规格的标签时间线，或身份哈希所覆盖的其他内容。
-    # 这与下方分支的诊断不同，因此要分开处理；但采取的动作相同：第 18 章在两种情况下都会拒绝。
-    # `holdout_generations_to_retire` 只跳过（training_hash, checkpoint）与即将注册的生成版本相同的记录，因此不会跳过采用旧身份的记录。
-    # 该记录会依据其训练规格进入三个退役类别之一——若确实重新拟合则为 `superseded`，否则为 `not_out_of_sample` 或 `unattributable`——
-    # 第 18 章会在开始拟合前对这三类情况分别抛错。`superseded` 提示中的“a refit of a different configuration”，
-    # 指的是第 18 章用于标识生成版本的身份，而非配置名称。
+        # 配置本身仍是已经拟合过的那个，变化的是训练身份——它与本笔记本刚派生出的身份不同。
+        # 选择没有变化；变化的是派生结果：留出规格、据以构建规格的标签时间线，或身份哈希所覆盖的其他内容。
+        # 这与下方分支的诊断不同，因此要分开处理；但采取的动作相同：第 18 章在两种情况下都会拒绝。
+        # `holdout_generations_to_retire` 只跳过（training_hash, checkpoint）与即将注册的生成版本相同的记录，因此不会跳过采用旧身份的记录。
+        # 该记录会依据其训练规格进入三个退役类别之一——若确实重新拟合则为 `superseded`，否则为 `not_out_of_sample` 或 `unattributable`——
+        # 第 18 章会在开始拟合前对这三类情况分别抛错。`superseded` 提示中的“a refit of a different configuration”，
+        # 指的是第 18 章用于标识生成版本的身份，而非配置名称。
         msg = (
             f"No holdout prediction set for training {holdout_training_hash}, but "
             f"{carrier['family']}/{carrier['config_name']} on {LABEL} at "

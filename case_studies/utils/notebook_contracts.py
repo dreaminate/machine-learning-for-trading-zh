@@ -21,6 +21,19 @@ _BACKTEST_EXCLUDED_FAMILIES: set[str] = {"causal_dml"}
 IC_MIN_OBS = 5
 
 
+def require_bool_parameter(name: str, value: object) -> bool:
+    """返回 Notebook 开关的值，拒绝所有非 bool 类型。
+
+    Papermill 的原始参数形式（`-r`，即 nb-run 的 `NAME=value`）注入字符串，而字符串 "False" 的真值为真。授权删除已登记结果的开关必须拒绝这种歧义。"""
+    if not isinstance(value, bool):
+        raise TypeError(
+            f"{name} must be True or False, got {value!r} ({type(value).__name__}). "
+            f"Leave it out to keep the notebook's default, or pass it typed and spelled exactly "
+            f"True or False: nb-run {name}:=False, papermill -p {name} False."
+        )
+    return value
+
+
 def defined_ic(frame: pl.DataFrame, ic_col: str = "ic") -> pl.DataFrame:
     """剔除 IC 系列中相关系数未定义的日期。
 

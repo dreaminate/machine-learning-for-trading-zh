@@ -26,9 +26,15 @@ the visible copy and affiliate links stay hand-edited.
     update_offerings.py --check    # exit 1 if the block is out of date
     update_offerings.py --print    # render to stdout, touch nothing
 
+The block also carries the free sessions that have already run, because their
+Maven pages keep taking registrations and send the recording: the same payload
+holds a moving window of recent ones, so they stay current with no second
+source and no hand-maintained list to go stale.
+
 Times come back as UTC instants and are rendered in both US Eastern, which is
 what every other channel says, and UTC, which a reader in any timezone can
-convert without knowing US daylight-saving rules.
+convert without knowing US daylight-saving rules. A past session renders as a
+date alone, since the clock time of something that has happened says nothing.
 """
 
 from __future__ import annotations
@@ -57,7 +63,8 @@ EASTERN = ZoneInfo("America/New_York")
 RESEARCH_SERIES_ID = "4a6aef"
 RESEARCH_SERIES_LESSONS = {"cf69b8", "b7d06f", "bb56cd"}
 TRADING_OFFER_START = datetime(2026, 11, 1, tzinfo=EASTERN)
-TRADING_OFFER_END = datetime(2026, 12, 1, tzinfo=EASTERN)
+# ML4T-WS-50 was paused Dec 1 and resumed Dec 4 for the run's last week (Stefan).
+TRADING_OFFER_END = datetime(2026, 12, 13, tzinfo=EASTERN)
 USER_AGENT = "ml4t-readme-offerings"
 
 NEXT_DATA_RE = re.compile(
@@ -105,6 +112,8 @@ DISPLAY_NAMES = {
 }
 
 LESSON_TITLES = {
+    "Open-Source Tools for ML Trading Research": "机器学习交易研究的开源工具",
+    "Build an ML for Trading Research Workflow with AI Agents": "用 AI 智能体构建机器学习交易研究工作流",
     "ML for Trading, 3rd Edition: From Data to AI Agents": "《机器学习与交易》第 3 版：从数据到 AI 智能体",
     "Build ML for Trading Strategies with AI Agents": "用 AI 智能体构建机器学习交易策略",
     "How to Evaluate AI Agents: From Traces to Release Decisions": "如何评估 AI 智能体：从执行轨迹到发布决策",
@@ -264,10 +273,43 @@ def collect(props: dict, now: datetime) -> tuple[list[dict], list[dict], list[di
     )
 
 
-# 免费课没有可据以判断的课程 slug，Maven 给出的只是一个不透明值（`efe730`），
-# 因此根据标题识别主题。先匹配最具体的情况：编程智能体课程会直接表明这一点；
-# 提到交易的课程无论出现多少次 "agent"，都归入交易内容；
-# 剩下只要提到智能体的课程，都归入智能体系统。
+def recent_lessons(
+    props: dict, now: datetime, *, within_days: int = 120, limit: int = 3
+) -> list[dict]:
+    """The free sessions that have already run and still take registrations.
+
+    A past lesson page keeps taking registrations and sends the recording, so the
+    sessions that already happened are a signup route and not dead weight. Maven's
+    profile payload carries a moving window of free items, upcoming and recent
+    together, so this list stays current on the same daily refresh as the rest of
+    the block and never needs a second source.
+
+    Bounded twice, because an unbounded list would grow into a wall of links and an
+    old session's page sells a cohort that has since run: `within_days` drops the
+    stale ones, `limit` keeps the line readable.
+    """
+    out = []
+    for item in props.get("free_items", {}).get("items", []):
+        start = parse_instant(item.get("start_datetime"))
+        if item["slug"] == RESEARCH_SERIES_ID or start is None or start > now:
+            continue
+        if (now - start).days > within_days:
+            continue
+        out.append(
+            {
+                "title": item["title"],
+                "url": f"https://maven.com/p/{item['slug']}",
+                "start": start,
+            }
+        )
+    return sorted(out, key=lambda x: x["start"], reverse=True)[:limit]
+
+
+# A free lesson has no course slug to key on - Maven gives it an opaque one
+# (`efe730`) - so its theme is read off the title. Most specific first: a session
+# about coding agents says so, a session that names trading belongs with the
+# trading material however many times it says "agent", and what is left that
+# mentions an agent at all is agentic systems.
 LESSON_THEME_KEYWORDS = [
     ("coding agent", "coding-agents"),
     ("trading", "ml4t"),
@@ -307,8 +349,13 @@ def blurb_for(cohort: dict) -> str:
     return first.rstrip(".") + "."
 
 
-def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -> str:
-    """每个主题一张表，其后列出该主题的免费活动。
+def render_all(
+    lessons: list[dict],
+    cohorts: list[dict],
+    standing: list[dict],
+    recent: list[dict] | None = None,
+) -> str:
+    """One table per theme, each followed by that theme's free sessions.
 
     被替换的三张表按日程机制划分：有日期的班次、无日期的课程、免费课。
     这属于生成器自身的区分，并不是读者带来的问题。它也埋没了自学课程：
@@ -319,7 +366,7 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
     常设课程排在最前面，使读者无需阅读日期列就能知道可以今天开始。
     """
     by_theme: dict[str, dict[str, list]] = {
-        theme: {"offerings": [], "lessons": []} for theme in THEME_ORDER
+        theme: {"offerings": [], "lessons": [], "recent": []} for theme in THEME_ORDER
     }
 
     for item in standing:
@@ -368,6 +415,8 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
         by_theme[theme]["offerings"].append(row)
     for lesson in lessons:
         by_theme[theme_for_lesson(lesson["title"])]["lessons"].append(lesson)
+    for lesson in recent or []:
+        by_theme[theme_for_lesson(lesson["title"])]["recent"].append(lesson)
 
     has_upcoming_series_lesson = any(
         urlsplit(lesson["url"]).path.rsplit("/", 1)[-1] in RESEARCH_SERIES_LESSONS
@@ -376,7 +425,7 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
     out: list[str] = []
     for theme in THEME_ORDER:
         group = by_theme[theme]
-        if not group["offerings"] and not group["lessons"]:
+        if not group["offerings"] and not group["lessons"] and not group["recent"]:
             continue
         heading, standfirst = THEME_HEADINGS[theme]
         if theme == "agents" or theme == "coding-agents":
@@ -412,6 +461,26 @@ def render_all(lessons: list[dict], cohorts: list[dict], standing: list[dict]) -
             sessions = " · ".join(session_links)
             out += [
                 f"**免费直播课程**，录像将发送给所有报名者：{sessions}",
+                "",
+            ]
+
+        if group["recent"]:
+            past_links = []
+            for lesson in group["recent"]:
+                lesson_id = urlsplit(lesson["url"]).path.split("/")[2]
+                url = marketing_links.build(
+                    lesson["url"],
+                    "github",
+                    "readme",
+                    marketing_links.campaign_for_url(lesson["url"], lesson["start"]),
+                    "readme_recording_" + lesson_id,
+                )
+                local = lesson["start"].astimezone(EASTERN)
+                day = f"{local.month} 月 {local.day} 日"
+                title = LESSON_TITLES.get(lesson["title"], lesson["title"])
+                past_links.append(f"[{title}]({url})（{day}）")
+            out += [
+                "**近期课程录像**，注册后免费获取：" + " · ".join(past_links),
                 "",
             ]
 
@@ -459,9 +528,17 @@ def tag_readme_urls(text: str, rendered_block: str) -> str:
         if parts.hostname not in {"maven.com", "ml4trading.io", "insights.ml4trading.io"}:
             return url
         path_id = re.sub(r"[^a-z0-9]+", "_", parts.path.lower()).strip("_") or "home"
+        # A placement tag written by hand outside the generated block is the only record of
+        # where a link sits, and two links to one path are two placements. Keep an explicit
+        # utm_content when the rendered block has no tag for this path, or every link to
+        # /primer/ reports as readme_resources_primer and the placements become one row.
+        own_content = parse_qs(parts.query).get("utm_content", [None])[0]
         campaign, content = planned.get(
             (parts.hostname, parts.path),
-            (marketing_links.campaign_for_url(url), "readme_resources_" + path_id),
+            (
+                marketing_links.campaign_for_url(url),
+                own_content or "readme_resources_" + path_id,
+            ),
         )
         return marketing_links.build(url, "github", "readme", campaign, content)
 
@@ -493,7 +570,7 @@ def main() -> int:
 
     now = datetime.now(UTC)
     lessons, cohorts, standing = collect(props, now)
-    allblock = render_all(lessons, cohorts, standing)
+    allblock = render_all(lessons, cohorts, standing, recent_lessons(props, now))
     allblock = tag_readme_urls(allblock, allblock)
 
     if args.show:

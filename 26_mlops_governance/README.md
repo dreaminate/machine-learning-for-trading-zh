@@ -107,6 +107,25 @@ uv run jupyter nbconvert --to notebook --execute --inplace \
 
 **主要外部库**：§26.6 实时集成所需的 Feast (>= 0.40)、用于实验跟踪的 MLflow (3.x)、用于 Kolmogorov-Smirnov 检验的 SciPy，以及用于加载器、指标和案例研究注册表接口的 `ml4t-data`、`ml4t-diagnostic` 库。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+
+**进阶**
+
+- [交易系统中的现有模型、挑战模型与影子评估](https://ml4trading.io/primer/champion-challenger-evaluation-and-shadow-mode-in-trading-systems/)
+- [漂移检测与触发规则设计](https://ml4trading.io/primer/drift-detection-and-trigger-design/)
+- [训练与服务偏差、时点连接和特征库](https://ml4trading.io/primer/training-serving-skew-point-in-time-joins-and-feature-stores/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

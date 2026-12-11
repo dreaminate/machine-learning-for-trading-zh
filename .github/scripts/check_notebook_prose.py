@@ -5,7 +5,7 @@ A reader who cannot see a figure is handed its alt text instead. When that text 
 chart the cell never draws, that reader is not told less than a sighted one, they are
 told something false, and nothing in the repository could see it: ruff, the formatter and
 the notebook tests all read code, and a prose rewrite that swaps "heatmap" for "grouped
-bars" changes no code at all (ml4t/agent-workspace#1164).
+bars" changes no code at all.
 
 Four shapes are reported:
 
@@ -675,7 +675,7 @@ def check_titles(path: Path, src: str) -> list[str]:
             continue
         for expr, spec in fields:
             # N4 允许引用配置声明的值。只基于已声明名称的算术表达式仍属于声明量：
-# `4 * DECISION_CYCLE` 与 `DECISION_CYCLE` 所表达的内容完全相同，只有配置变化时才变化，
+            # `4 * DECISION_CYCLE` 与 `DECISION_CYCLE` 所表达的内容完全相同，只有配置变化时才变化，
             # 因此适用同一例外。若无此处理，语料中四个第 03 阶段副标题会被报告为包含计算值，
             # 每个都要让审查者额外裁决一次。
             if _names_all_declared(expr, declared):
@@ -900,7 +900,7 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
                     match = pattern.search(sentence)
                     # 只有替代文本必须说对图表类型。图表周围的 Markdown 经常提及其他图表，而且不带指代词：
                     # `cme_futures/06_linear` 在一个 `go.Scatter` 单元格上方写着
-# "The bar chart mixes three estimators"，指的是两小节之前的柱状图。
+                    # "The bar chart mixes three estimators"，指的是两小节之前的柱状图。
                     # 若检查器将这些文字视为对旁边单元格的陈述，就会为每个案例研究产生一次误报。
                     # 替代文本没有这种第二个描述对象：它是为看不到图表的读者提供的单幅图描述。
                     if where != "alt text":
@@ -942,12 +942,14 @@ def check_layout_claims(path: Path, src: str) -> list[str]:
     return problems
 
 
-# 下方违规的一半来自 `7567504a~1` 的 `20_strategy_synthesis/05_portfolio_allocation.py`，
-# 合规的一半来自 `7567504a` 中相同的单元格；ml4t/agent-workspace#1164 实测的实例在那里被手工修正。
-# 规则正是根据这组正反配对校准的：曾连续尝试五次收窄规则来消除下方误报，
-# 其中两次却也静默消除了检测能力。因此，必须报告零的用例是此清单中有价值的一半。
-# 每个都是本仓库中的真实句子，早期规则曾不当地报告它们；因此，
-# 将来若扩大豁免来“修复”误报，必须让所有这些用例继续为零，才算真正修复。
+# The violating halves below are `20_strategy_synthesis/05_portfolio_allocation.py` at
+# `7567504a~1`, and the conforming halves the same cells at `7567504a`, where the instances
+# an audit measured were corrected by hand. That two-sided pair is what the
+# rule was calibrated against: five successive narrowings were tried to kill the false
+# positives below, and two of them silently killed detection as well. The cases that must
+# report ZERO are therefore the valuable half of this list. Each is a real sentence from this
+# repository that an earlier form of the rule reported and should not have, so widening a
+# waiver to "fix" a future false positive has to keep all of them at zero to be a fix at all.
 HEATMAP_CELL = (
     "# %%\n"
     "im = ax.imshow(matrix, cmap=cmap, aspect='auto')\n"
@@ -988,13 +990,15 @@ DESCRIPTIVE_PROSE = (
     "# allocators, the heatmap below is where the within-case comparison is read.\n"
 )
 
-# 每个用例为（标签、源代码、预期发现数、每组发现必须包含的短语）。
-# 短语与数量同样重要：若未指定高度消息，两个分组命中也能满足“预期两个发现”，
-# 而两条规则会在同一单元格上触发。以下是 A9 自测材料。
-# 下方四个用例来自 ml4t/agent-workspace#239 的修正：标题中插入 Sharpe
-# （`sp500_equity_option_analytics/19_holdout_backtest`）；106 字符的标题跨图表换行
-# （`etfs/09_dl_lstm`）；以及两种必须保持不报错的形式：N4 对配置声明值的例外，
-# 还有日期，若规则不先检查日期时间格式，就会把它读成整数格式。
+# Each case is (label, source, findings expected, phrases every finding set must contain).
+# The phrases matter as much as the count: a case expecting two findings is satisfied by two
+# grouping hits unless the height message is named, and the two rules fire on the same cell.
+# A9 selftest material. The four below are drawn from the corrections
+# the A9 title-mechanism sweep made: an interpolated Sharpe in a title
+# (`sp500_equity_option_analytics/19_holdout_backtest`), a 106-character title that wrapped
+# across the plot (`etfs/09_dl_lstm`), and the two shapes that must stay silent - N4's
+# carve-out for a value the configuration declares, and a date, which reads as an integer
+# format to any rule that does not test the datetime spec first.
 A9_COMPUTED_TITLE = (
     "# %%\n"
     "sharpe = returns.mean() / returns.std()\n"

@@ -165,34 +165,17 @@ prices = load_backtest_prices_for(
 )
 n_assets = prices["symbol"].n_unique()
 
-# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，
-# 该缩减不会纳入 `backtest_hash`：对同一预测集进行缩减运行和全量运行时，
-# 两者会得到相同哈希，因此第二次会复用第一次的结果，缩减也就没有生效（ml4t/agent-workspace#911）。
-# 在进行任何哈希计算前于此声明缩减，可为缩减运行生成独立身份；`run_backtest` 会根据
-# 声明检查面板并据此缩小预测集，因此扫描排名所用的横截面与声明一致，
-# 上方的 `n_assets` 描述的也是同一集合。全量运行不声明缩减，
-# 因此与此前字节完全一致。
-# 缩减运行属于 preview 运行。canonical 层级会拒绝它，以免缩减结果
-# 写入本书数据所依据的注册表，也避免全量与缩减结果进入同一注册表互相排名：
-# `resolve_best_predictions` 会对一个预测集的所有回测取 MAX(sharpe)，
-# 因此基于少数标的计算的 Sharpe 可能会使配置胜过全股票池上的结果。
-# `us_equities_panel` 第 16 至 19 章已采用相同方式拒绝此参数，
-# `canonically_refused_parameters` 会从源文件读取拒绝声明，因此 canonical 测试夹具路径
-# 会移除该名称，而不会把它交给会在首个单元格报错的 notebook。
+# `MAX_SYMBOLS` 缩小价格面板，必须在计算 `backtest_hash` 前写入规格。否则相同预测上的缩小与完整运行哈希相同，后者会误用前者结果。`run_backtest` 核验声明并缩小预测，保证扫描横截面与 `n_assets` 一致，完整运行则不附加声明。缩小运行仅用于预览，规范层拒绝它，避免 `resolve_best_predictions` 对每份预测取 MAX(sharpe) 时，让少数标的上的 Sharpe 与全量结果竞争。`us_equities_panel` 的 16—19 已采用此规则，`canonically_refused_parameters` 从源码读取拒绝参数，使规范夹具不传入它。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
 
-# 此调用必须无条件执行，因为它本身就是可行性检查：若没有任何已声明的 k
-# 符合 `n_assets`，就会抛出异常。此前该检查放在 `if TOP_K:` 的 `else` 分支中，
-# 因此 papermill 传入 TOP_K 时，也跳过了检查和原本要提供的默认值。若 MAX_SYMBOLS: 3
-# 且 TOP_K: 1，这会让 notebook 执行出 `6 predictions x 0 schemes` 的扫描，
-# 不登记任何内容，却分析 fixture 已有的行（ml4t/agent-workspace#1084）。
+# 无条件调用可行性检查，若没有声明的 k 适合 `n_assets` 就报错。此前它位于 `if TOP_K:` 的 else 中，Papermill 显式传 TOP_K 会绕过检查。MAX_SYMBOLS: 3、TOP_K: 1 曾导致“6 份预测 × 0 套方案”，本次没有登记任何结果，后文却读出了夹具旧记录。
 _feasible_top_k = get_top_k_values_for(CASE_STUDY_ID, BACKTEST_LABEL, n_assets)
 PLUMBING_TOP_K = TOP_K if TOP_K else _feasible_top_k[0]
 print(
@@ -275,8 +258,8 @@ _members, _population_notes = prediction_members_in_force(_study, CASE_DIR)
 for _note in _population_notes:
     print(_note)
 CURRENT_MEMBERS = _members
-    # 保留这些信息供下方拒绝逻辑使用，因为拒绝时必须说明读取范围由什么限定。`_population_notes`
-    # 报告覆盖缺口，而非哪些模型群组当前生效；等基准读取为空时，能解释这一情况的只有这些名称。
+# 保留这些信息供下方拒绝逻辑使用，因为拒绝时必须说明读取范围由什么限定。`_population_notes`
+# 报告覆盖缺口，而非哪些模型群组当前生效；等基准读取为空时，能解释这一情况的只有这些名称。
 CURRENT_POPULATIONS = sorted(published_population_names_at(_study.root))
 if CURRENT_MEMBERS is not None:
     print(f"{len(CURRENT_MEMBERS):,} prediction sets in the populations in force")
@@ -286,9 +269,9 @@ pred_index = load_prediction_index(
     CASE_STUDY_ID,
     label=BACKTEST_LABEL,
     split=SPLIT,
-# 若缺少这一处理，索引会解析到案例目录本身；即使本 notebook 其他部分都在读取 preview workspace，
-# 它仍会指向 canonical 目录，因为该查询并未参与 `open_study` 执行的激活。
-# 随后 preview 会报告 "No predictions found"，尽管其自己的注册表中保存着 247 条记录（截至 2026-09-06）。
+    # 若缺少这一处理，索引会解析到案例目录本身；即使本 notebook 其他部分都在读取 preview workspace，
+    # 它仍会指向 canonical 目录，因为该查询并未参与 `open_study` 执行的激活。
+    # 随后 preview 会报告 "No predictions found"，尽管其自己的注册表中保存着 247 条记录（截至 2026-09-06）。
     case_dir=CASE_DIR,
 )
 if CURRENT_MEMBERS is not None:
@@ -421,10 +404,10 @@ if len(planned) != total_backtests:
 BASELINE_POPULATION = sweep_plan_name(
     CASE_STUDY_ID, BACKTEST_LABEL, "signal", predictions_identity(CURRENT_MEMBERS)
 )
-        # 分别记录每个模型群组名称下，本次运行要退役的代际。网格扩大——增加条目方案
-        # 或增大 `TOP_N`——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
-        # 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
-        # 所有干净克隆和每个标签的首次运行都属于这种情况。
+# 分别记录每个模型群组名称下，本次运行要退役的代际。网格扩大——增加条目方案
+# 或增大 `TOP_N`——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
+# 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
+# 所有干净克隆和每个标签的首次运行都属于这种情况。
 SUPERSEDES_BASELINE_POPULATIONS: dict[str, str] = {}
 
 _plan = None
@@ -437,11 +420,11 @@ try:
 except PermissionError as exc:
     print(f"Not recording the baseline plan here: {exc}")
 else:
-        # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
-        # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
-        # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
-        # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
-        # 记录到另一个注册表，就会拒绝而非登记。
+    # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+    # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+    # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+    # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+    # 记录到另一个注册表，就会拒绝而非登记。
     if _writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"14 ran its sweep against {CASE_DIR} but opened a study writing to {_writable.storage_root(EXECUTION_TIER)}. "
@@ -531,10 +514,10 @@ if failures:
 
 if _plan is not None:
     _plan.require_complete()
-# 到达此行本身就是要记录的声明：上方扫描只要有任何失败就会抛出异常，因此只有完整执行整个计划的运行才会有 attestation。
-# 仅凭计划本身无法说明执行成功——某成员因过期的已登记制品而失败时，计划仍会标记为完成；
-# 而 freeze 会在之后的另一个 notebook 中运行，无法看到上方抛出的异常。见
-# `sweep_attestation_name`。
+    # 到达此行本身就是要记录的声明：上方扫描只要有任何失败就会抛出异常，因此只有完整执行整个计划的运行才会有 attestation。
+    # 仅凭计划本身无法说明执行成功——某成员因过期的已登记制品而失败时，计划仍会标记为完成；
+    # 而 freeze 会在之后的另一个 notebook 中运行，无法看到上方抛出的异常。见
+    # `sweep_attestation_name`。
     _attestation = attest_sweep(_writable, _plan, _attempt)
     print(f"\nBaseline plan {BASELINE_POPULATION} complete: {len(planned)} backtests")
     print(f"Sweep attested as {_attestation.name}")
@@ -566,10 +549,7 @@ all_baselines = explorer.best(
     prediction_hashes=sorted(CURRENT_MEMBERS) if CURRENT_MEMBERS is not None else None,
 )
 
-    # 此处读取为空表示注册表状态，而不是可供汇总的结果。下方的除法是第一次使用该结果；
-    # 若没有这项检查，错误会以 `ZeroDivisionError: division by zero` 的形式出现，
-    # 看起来像分析代码缺陷——ml4t/agent-workspace#1086 所记录的正是这种情况。
-    # 模型群组当前生效，成员已登记；其中没有任何成员有回测结果，只有计数能够说明这一点。
+# 空读表示注册表缺少回测。若直接进入后面的除法，只会报 ZeroDivisionError，掩盖真正原因。总体及成员虽已登记，但没有成员回测，应明确报告计数。
 if CURRENT_MEMBERS is not None and all_baselines.is_empty():
     _signal_rows = explorer.specs("signal").height
     raise RuntimeError(
@@ -581,7 +561,7 @@ if CURRENT_MEMBERS is not None and all_baselines.is_empty():
         f"describing different generations rather than an empty registry. A fixture "
         f"generated through a stage earlier than the backtest stage produces exactly this: "
         f"the model notebooks declare the population and nothing goes on to backtest its "
-        f"members (ml4t/agent-workspace#1086)."
+        f"members."
     )
 
 search_context = {

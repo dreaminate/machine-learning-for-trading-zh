@@ -104,6 +104,27 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "05_synthetic_data"
 > docker compose --profile py312 run --rm py312 python 05_synthetic_data/03_sigcwgan_signatures.py
 > ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [ACF 与 PACF 的解读](https://ml4trading.io/primer/acf-and-pacf-interpretation/)
+- [贝叶斯定理与后验分布](https://ml4trading.io/primer/bayes-theorem-and-posterior-distributions/)
+- [因果、混杂与看似有效信号的误导](https://ml4trading.io/primer/causality-confounding-and-why-good-signals-can-be-misleading/)
+- [用于模拟和验证的金融时间序列典型事实](https://ml4trading.io/primer/stylized-facts-of-financial-time-series-for-simulation-and-validation/)
+
+**进阶**
+
+- [相关金融时间序列的 bootstrap 方法](https://ml4trading.io/primer/bootstrap-methods-for-dependent-financial-time-series/)
+- [有限样本下的尾部风险估计](https://ml4trading.io/primer/tail-risk-estimation-under-finite-samples/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

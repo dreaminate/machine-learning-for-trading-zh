@@ -58,7 +58,9 @@ from case_studies.utils.conformal import (
     ensure_conformal_calibration_identity,
     holdout_conformal_embargo_steps,
 )
+from case_studies.utils.notebook_contracts import require_bool_parameter
 from case_studies.utils.registry import backtest_run_status, read_predictions
+from case_studies.utils.registry.maintenance import delete_backtest
 from case_studies.utils.strategy_analysis import resolve_solvent_carrier
 from utils.paths import get_case_study_dir
 
@@ -88,17 +90,12 @@ def _registered_holdout_backtests(case_dir, prediction_hash):
 
 
 def _delete_holdout_backtest(case_dir, backtest_hash):
-    """删除一项已登记的留出集回测及其派生记录。
+    """删除一个留出回测及其派生记录。
 
-    规则与 `15_holdout_predictions` 替换旧版本相同：若某个已查看过的留出集结果仍可与替代版本同时读取，它依然是可被引用的数值。
-    """
-    with sqlite3.connect(str(case_dir / "run_log" / "registry.db")) as conn:
-        conn.execute(
-            "DELETE FROM backtest_paired_metrics WHERE challenger_hash = ? OR benchmark_hash = ?",
-            (backtest_hash, backtest_hash),
-        )
-        conn.execute("DELETE FROM backtest_metrics WHERE backtest_hash = ?", (backtest_hash,))
-        conn.execute("DELETE FROM backtest_runs WHERE backtest_hash = ?", (backtest_hash,))
+    与 `15_holdout_predictions` 替代旧代相同，旧结果与替代结果并存会允许择优引用。`delete_backtest` 根据数据库模式发现引用表，并移除工件目录。"""
+    deleted = delete_backtest(case_dir / "run_log" / "registry.db", backtest_hash)
+    for table, n in sorted(deleted.items()):
+        print(f"  deleted {n:>3} from {table}")
 
 
 # %% [markdown]
@@ -233,6 +230,7 @@ superseded_backtests = sorted(
     }
     - {prospective_hash}
 )
+require_bool_parameter("REPLACE_HOLDOUT", REPLACE_HOLDOUT)
 if superseded_backtests and not REPLACE_HOLDOUT:
     raise RuntimeError(
         "the holdout window already carries a backtest of a different configuration: "

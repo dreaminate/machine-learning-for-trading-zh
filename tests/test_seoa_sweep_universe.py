@@ -1,11 +1,16 @@
-"""seoa 的 CI universe 必须能够实现案例研究声明的网格，而且验证该条件的检查不能藏在 papermill 参数之后。
+"""The seoa CI universe must realize the grid the case study declares, and the check that
+says so must not sit behind a papermill parameter.
 
-`cs-sp500_equity_option_analytics` 显示通过，但 `14_backtest` 实际没有执行任何 sweep。两个参数共同造成了这一结果。`MAX_SYMBOLS: 3`
-使所有已声明的 `k` 都无法实现，因此 `get_entry_schemes_for` 返回 `[]`，sweep 运行的是 `6 predictions x 0 schemes` 网格。
-`TOP_K: 1` 进入 `if TOP_K:` 分支，而可行性检查恰好位于该分支中，因此没有任何提示。下游分析随后汇总了夹具中已存在的 52 个 backtest；
-而该任务的绿色标记是案例研究声明完成条件中的七项之一（ml4t/agent-workspace#1084）。
+`cs-sp500_equity_option_analytics` was green while `14_backtest` swept nothing. Two
+parameters did it between them. `MAX_SYMBOLS: 3` left no declared `k` realizable, so
+`get_entry_schemes_for` returned `[]` and the sweep ran a `6 predictions x 0 schemes`
+grid. `TOP_K: 1` took the `if TOP_K:` branch, which is where the feasibility check lived,
+so nothing said so. The analysis downstream then summarised 52 backtests the fixture
+already shipped, and the job's green tick was one of the seven conditions the case study
+was declared complete against.
 
-两部分都需要固定，因为单独任一部分都无法封堵该故障：一个能够实现网格的 universe，以及一个任何参数都绕不过的检查。
+Both halves are pinned, because either alone leaves the failure reachable: a universe that
+realizes the grid, and a check that no parameter can route around.
 """
 
 from __future__ import annotations
@@ -108,7 +113,7 @@ def test_the_feasibility_check_is_not_behind_a_parameter():
     assert not calls_under_parameter_branch, (
         f"{NOTEBOOK.name} calls get_top_k_values_for inside a branch on TOP_K "
         f"(line {calls_under_parameter_branch}). Supplying TOP_K then skips the "
-        f"feasibility check, which is how ml4t/agent-workspace#1084 stayed silent."
+        f"feasibility check, which is how an empty sweep grid stayed silent."
     )
 
     called_somewhere = any(

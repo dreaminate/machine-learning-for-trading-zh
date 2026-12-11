@@ -1,9 +1,12 @@
-"""顶部表格应标明每一行运行时采用的集中度。
+"""The top table names the concentration each row was run at.
 
-ml4t/agent-workspace#910。基准扫描中的每种参数配置都使用同一种方法 `equal_weight_top_k`，只改变 `top_k`。`best()` 返回的是
-`signal_method`，而不是 `top_k`；因此，每个案例研究回测 notebook 打印的十行表格看起来像同一策略在不同 Sharpe 下重复出现，
-恰好掩盖了扫描实际测量的对象。`concentration_curve()` 看起来可以解决问题，但实际上并非如此：它将阶段硬编码为 allocation；
-而基准扫描位于 signal 阶段，因此该方法返回空 frame。
+Every entry scheme in a baseline sweep uses the same
+method, `equal_weight_top_k`, and varies only `top_k`. `best()` returned
+`signal_method` and not `top_k`, so the ten-row table every case study's backtest
+notebook prints read as one strategy repeated at different Sharpes - it hid
+exactly what the sweep was run to measure. `concentration_curve()` looked like
+the answer and was not: it hardcoded the allocation stage, so at the signal
+stage, where the baseline sweep lives, it returned an empty frame.
 """
 
 from __future__ import annotations

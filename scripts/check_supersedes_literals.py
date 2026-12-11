@@ -934,20 +934,20 @@ def default_artifacts_root() -> Path:
 
 
 def undeclared_fix(finding: Finding) -> str:
-    """对于已经运行过的 Notebook，说明如何声明一个尚未声明的代次。
+    """How to declare an undeclared generation, for a notebook that has already run.
 
-    使用启动时参数，而非编辑源文件。编辑 Notebook 的 SUPERSEDES_* 映射会作出同样的声明，
-    但每个运行过的冻结 Notebook 都已有来源记录，因此编辑会使其返回 STALE，并需要完整重新生成。
-    对冻结十二个当前有效代次的五个 `us_equities_panel` Notebook，测得这一代价合计为 44.15 小时
-    （ml4t/agent-workspace#1175）。
+    The launch-time form, not the source edit. Editing the notebook's SUPERSEDES_* mapping
+    declares the same thing, but every freezing notebook that has run is stamped, so the
+    edit returns STALE and owes a full re-render - costed at 44.15 h across the five
+    `us_equities_panel` notebooks that freeze the twelve live generations.
 
-    使用 `:json=`，而非 `-p`。Papermill 的 `-p` 只支持标量：`_resolve_type` 返回
-    True/False/None/int/float，否则返回原始字符串。因此 `-p SUPERSEDES_SETS
-    '{"x": "live"}'` 注入的是 str，`SUPERSEDES_SETS.get(...)` 会在拟合后的冻结阶段
-    引发 AttributeError，比原本想避免的重新生成更糟。
-    `nb-run.sh` 的 `KEY:json=VALUE` 传入单键 YAML 文档（`papermill -y`），接收时得到映射。
-    该参数列于 `notebook_provenance.PRODUCTION_SAFE_PARAMETERS`，
-    因此带有它的运行仍会发布，而非写入临时副本。
+    `:json=` and not `-p`. Papermill's `-p` is scalar-only: `_resolve_type` returns
+    True/False/None/int/float and otherwise the bare string, so `-p SUPERSEDES_SETS
+    '{"x": "live"}'` injects a str and `SUPERSEDES_SETS.get(...)` raises AttributeError at
+    the freeze, after the fit - strictly worse than the re-render it was meant to avoid.
+    `nb-run.sh`'s `KEY:json=VALUE` passes a one-key YAML document (`papermill -y`), which
+    arrives as a mapping. The parameter is on `notebook_provenance.PRODUCTION_SAFE_PARAMETERS`,
+    so a run carrying it still publishes rather than going to a scratch copy.
     """
     declaration = json.dumps({finding.label: finding.remedy})
     return (

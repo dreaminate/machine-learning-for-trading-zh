@@ -82,6 +82,32 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "08_financial_features"
 
 > 内存：`03_structural_cross_instrument_features` 在扫描 AlgoSeek S&P-500 期权曲面时峰值约为 7.4 GB RSS；§8.3 建议系统内存至少 8 GB。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [因果、混杂与看似有效信号的误导](https://ml4trading.io/primer/causality-confounding-and-why-good-signals-can-be-misleading/)
+- [动量与均值回归](https://ml4trading.io/primer/momentum-and-mean-reversion/)
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+- [简单收益与对数收益](https://ml4trading.io/primer/simple-returns-vs-log-returns/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+- [已实现波动率、隐含波动率与波动聚集](https://ml4trading.io/primer/volatility-realized-implied-and-why-it-clusters/)
+
+**进阶**
+
+- [期货与永续合约中的 carry、基差和展期收益](https://ml4trading.io/primer/carry-basis-and-roll-yield-across-futures-and-perpetuals/)
+- [金融机器学习中避免泄漏的类别编码](https://ml4trading.io/primer/leakage-safe-categorical-encoding-for-financial-ml/)
+- [微观结构噪声与买卖价反弹](https://ml4trading.io/primer/microstructure-noise-and-bid-ask-bounce/)
+- [时点特征构造与数据版本](https://ml4trading.io/primer/point-in-time-feature-construction-and-data-vintages/)
+- [基于 OHLC 区间的波动率估计](https://ml4trading.io/primer/range-based-volatility-estimators-from-ohlc-data/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

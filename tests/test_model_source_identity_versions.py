@@ -15,14 +15,24 @@ from case_studies.utils.latent_factors import adapter as latent_adapter
 from case_studies.utils.registry import training_hash_from_spec
 
 PINNED_SEQUENCE_RUNNER = 1
-# 自 #767（174154ad）起为 2：修正序列路径填补缺失特征的位置。自 #1090 起为 3：序列窗口按面板预期时段排列，而非按单个标的自身行顺序排列；缺失时段会保留对应单元格，并由两个已声明特征描述；样本资格条件也从未声明的零容差改为两个经过测量的边界。窗口内容和窗口集合都发生了变化。固定值会随版本有意更新：这样做是为了让版本提升成为需要记录的决定，而非阻止版本提升。
+# 2 since #767 (174154ad) corrected where the sequence path fills a missing feature. 3 since
+# #857: sequence windows are laid out on the panel's expected periods instead of on a symbol's
+# own row order, an absent period keeps its cell and is described by two declared features, and
+# eligibility became two measured bounds where it had been an undeclared zero tolerance. Both the
+# contents of a window and the set of windows changed. The pin moves with the version
+# deliberately: it exists to make a bump a decision someone writes down, not to prevent one.
 PINNED_SEQUENCE_PREPARATION = 3
 PINNED_SEQUENCE_STATE = 1
 # 两项版本都自 TabM 集成模型修正后提升至 2：旧实现会在 `forward` 中平均各成员输出头；这相当于线性映射的线性映射，因此 k 个成员折叠成一个有效输出头，拟合过程无法区分各个成员。忠实实现则在每个线性层加入各成员自己的秩一适配器，并优化 k 个成员损失的均值，因此每次 TabM 拟合都属于不同计算，状态布局也随之改变。旧折叠实现下的拟合无法迁移，必须重新运行。
 PINNED_TABM_RUNNER = 2
 PINNED_TABM_STATE = 2
 PINNED_LATENT_ADAPTER = 1
-# 2026-09-10 从 1 升至 2：区块置换反证检验改为比较 HAC t 统计量，而非原始效应（ml4t/agent-workspace#1120）。置换处理变量会使其脱离控制变量，因此 var(T_res) 增大，所有安慰剂效应在算术上都会向零收缩——置换分布比其代表的零假设分布更窄，且偏差方向单一，朝向“Passes”。refutation_p 是登记值，因此此项变化必须反映在身份中；因果运行没有迁移路径，须重新拟合。
+# 1 -> 2 on 2026-09-10: the block-permutation refutation compares HAC t-statistics rather
+# than raw effects. Permuting the treatment frees it from the
+# controls, so var(T_res) inflates and every placebo effect is shrunk toward zero by
+# arithmetic - the permutation distribution was narrower than the null it stood for, and
+# the bias ran one way, toward "Passes". refutation_p is a registered value, so the change
+# has to move the identity; causal rows have no migration path and refit.
 PINNED_CAUSAL_RUNNER = 2
 
 

@@ -219,25 +219,12 @@ prices = load_backtest_prices_for(
 n_assets = prices["symbol"].n_unique()
 print(f"Price support: {len(prices):,} rows across {n_assets} historical symbols")
 
-# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，
-# 该缩减不会纳入 `backtest_hash`：对同一预测集进行缩减运行和全量运行时，
-# 两者会得到相同哈希，因此第二次会复用第一次的结果，缩减也就没有生效（ml4t/agent-workspace#911）。
-# 在进行任何哈希计算前于此声明缩减，可为缩减运行生成独立身份；`run_backtest` 会根据
-# 声明检查面板并据此缩小预测集，因此扫描排名所用的横截面与声明一致，
-# 上方的 `n_assets` 描述的也是同一集合。全量运行不声明缩减，
-# 因此与此前字节完全一致。
-# 缩减运行属于 preview 运行。canonical 层级会拒绝它，以免缩减结果
-# 写入本书数据所依据的注册表，也避免全量与缩减结果进入同一注册表互相排名：
-# `resolve_best_predictions` 会对一个预测集的所有回测取 MAX(sharpe)，
-# 因此基于少数标的计算的 Sharpe 可能会使配置胜过全股票池上的结果。
-# `us_equities_panel` 第 16 至 19 章已采用相同方式拒绝此参数，
-# `canonically_refused_parameters` 会从源文件读取拒绝声明，因此 canonical 测试夹具路径
-# 会移除该名称，而不会把它交给会在首个单元格报错的 notebook。
+# `MAX_SYMBOLS` 缩小价格面板，必须在计算 `backtest_hash` 前写入规格。否则相同预测上的缩小与完整运行哈希相同，后者会误用前者结果。`run_backtest` 核验声明并缩小预测，保证扫描横截面与 `n_assets` 一致，完整运行则不附加声明。缩小运行仅用于预览，规范层拒绝它，避免 `resolve_best_predictions` 对每份预测取 MAX(sharpe) 时，让少数标的上的 Sharpe 与全量结果竞争。`us_equities_panel` 的 16—19 已采用此规则，`canonically_refused_parameters` 从源码读取拒绝参数，使规范夹具不传入它。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
@@ -321,30 +308,30 @@ for pred_row in top_preds.iter_rows(named=True):
 ALLOCATION_POPULATION = sweep_plan_name(
     CASE_STUDY_ID, ALLOCATION_LABEL, "allocation", predictions_identity(CURRENT_MEMBERS)
 )
-    # 分别记录每个模型群组名称下，本次运行要退役的代际。计划扩大——有新的配置推进，
-    # 或 top-k 网格变宽——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
-    # 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
-    # 所有干净克隆和每个标签的首次运行都属于这种情况。
+# 分别记录每个模型群组名称下，本次运行要退役的代际。计划扩大——有新的配置推进，
+# 或 top-k 网格变宽——会改变仍在生效名称下的模型群组，因此必须说明取代哪一个；
+# 拒绝信息会打印当前哈希。若注册表从未包含过该名称，该值便不存在；
+# 所有干净克隆和每个标签的首次运行都属于这种情况。
 #
-    # 这五个模型群组都在 2026-09-01 发生了变化。它们各自取代的代际于 21:40 UTC 计划，
-    # 早于 14_backtest 在 22:34-22:46 发布基准扫描，也早于 tabm_m、tabm_s 和 sae
-    # 基准于 22:42 登记。因此，这些运行排名所用的前十项来自仍在生成中的基准集合；
-    # 它们列出的十项中有三项，并非完整集合最终给出的那十项。这正是
-    # 16_risk_management 拒绝冻结的状态。
-    # 留空：本次运行重现每个名称当前已有的网格；成员列表相同时，`create` 会原样返回
-    # 已登记的模型群组。声明当前生效的代际不是退役记录，而是允许在不作说明的情况下
-    # 更改该名称成员的长期授权；而它所预先阻止的拒绝，正是让网格变更可见的唯一机制。
-    # 若运行实际被拒绝，就添加一项，并填写拒绝信息打印的哈希。
+# 这五个模型群组都在 2026-09-01 发生了变化。它们各自取代的代际于 21:40 UTC 计划，
+# 早于 14_backtest 在 22:34-22:46 发布基准扫描，也早于 tabm_m、tabm_s 和 sae
+# 基准于 22:42 登记。因此，这些运行排名所用的前十项来自仍在生成中的基准集合；
+# 它们列出的十项中有三项，并非完整集合最终给出的那十项。这正是
+# 16_risk_management 拒绝冻结的状态。
+# 留空：本次运行重现每个名称当前已有的网格；成员列表相同时，`create` 会原样返回
+# 已登记的模型群组。声明当前生效的代际不是退役记录，而是允许在不作说明的情况下
+# 更改该名称成员的长期授权；而它所预先阻止的拒绝，正是让网格变更可见的唯一机制。
+# 若运行实际被拒绝，就添加一项，并填写拒绝信息打印的哈希。
 _DECLARED_SUPERSEDES_ALLOCATION_POPULATIONS: dict[str, str] = {}
 
-    # 按参数单元格中说明的约定，在另一个名称下解析：注入参数优先，
-    # 否则使用案例研究自身的声明。直到 2026-09-18，
-    # 上方已提交的映射*本身就是*参数名称；但它在此处赋值，
-    # 而非在参数单元格赋值，因此覆盖了 papermill 注入的值，早于下方
-    # `population_supersedes` 调用读取该值。即使运行声明了要求其取代的模型群组，
-    # 也会被拒绝，仿佛它什么都没有声明。由同一个 freeze 保护的两个相邻 notebook 已将此项作为参数：
-    # cme_futures 使用 SUPERSEDES_ALLOCATION_POPULATION，crypto_perps_funding 使用
-    # SUPERSEDES_ALLOCATION。
+# 按参数单元格中说明的约定，在另一个名称下解析：注入参数优先，
+# 否则使用案例研究自身的声明。直到 2026-09-18，
+# 上方已提交的映射*本身就是*参数名称；但它在此处赋值，
+# 而非在参数单元格赋值，因此覆盖了 papermill 注入的值，早于下方
+# `population_supersedes` 调用读取该值。即使运行声明了要求其取代的模型群组，
+# 也会被拒绝，仿佛它什么都没有声明。由同一个 freeze 保护的两个相邻 notebook 已将此项作为参数：
+# cme_futures 使用 SUPERSEDES_ALLOCATION_POPULATION，crypto_perps_funding 使用
+# SUPERSEDES_ALLOCATION。
 _supersedes_allocation_populations = (
     _DECLARED_SUPERSEDES_ALLOCATION_POPULATIONS
     if SUPERSEDES_ALLOCATION_POPULATIONS is None
@@ -361,11 +348,11 @@ try:
 except PermissionError as exc:
     print(f"Not recording the allocation plan here: {exc}")
 else:
-        # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
-        # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
-        # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
-        # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
-        # 记录到另一个注册表，就会拒绝而非登记。
+    # `storage_root` 是本次运行写入的注册表，并不总等于 `root`：preview 的
+    # `root` 仍是案例目录，而写入位置为 `<workspace>/.preview/<case>`。
+    # canonical 运行无论是否指定 workspace，都会写入自身根目录。无论哪种情况，保护逻辑
+    # 都会将其与上方扫描读取的目录比较；若运行从一个注册表读取，却把计划
+    # 记录到另一个注册表，就会拒绝而非登记。
     if _writable.storage_root(EXECUTION_TIER) != CASE_DIR:
         raise RuntimeError(
             f"15 ran its sweep against {CASE_DIR} but opened a study writing to {_writable.storage_root(EXECUTION_TIER)}. "

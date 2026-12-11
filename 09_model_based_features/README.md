@@ -105,6 +105,53 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "09_model_based_features"
 >     python 09_model_based_features/06_path_signatures.py
 > ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [ACF 与 PACF 的解读](https://ml4trading.io/primer/acf-and-pacf-interpretation/)
+- [贝叶斯定理与后验分布](https://ml4trading.io/primer/bayes-theorem-and-posterior-distributions/)
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+- [马尔可夫链与马尔可夫性](https://ml4trading.io/primer/markov-chains-and-the-markov-property/)
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+- [平稳性与单位根](https://ml4trading.io/primer/stationarity-and-unit-roots/)
+- [用于模拟和验证的金融时间序列典型事实](https://ml4trading.io/primer/stylized-facts-of-financial-time-series-for-simulation-and-validation/)
+- [已实现波动率、隐含波动率与波动聚集](https://ml4trading.io/primer/volatility-realized-implied-and-why-it-clusters/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+**进阶**
+
+- [用于特征工程的自回归、移动平均与 ARIMA 基础](https://ml4trading.io/primer/autoregressive-moving-average-and-arima-foundations-for-feature-engineering/)
+- [相关数据的区块 bootstrap 与置换检验](https://ml4trading.io/primer/block-bootstrap-and-permutation-testing-for-dependent-data/)
+- [相关金融时间序列的 bootstrap 方法](https://ml4trading.io/primer/bootstrap-methods-for-dependent-financial-time-series/)
+- [协整](https://ml4trading.io/primer/cointegration/)
+- [傅里叶变换基础](https://ml4trading.io/primer/fourier-transform-foundations/)
+- [HAC 标准误与稳健推断](https://ml4trading.io/primer/hac-standard-errors-and-robust-inference/)
+- [微观结构噪声与买卖价反弹](https://ml4trading.io/primer/microstructure-noise-and-bid-ask-bounce/)
+- [基于 OHLC 区间的波动率估计](https://ml4trading.io/primer/range-based-volatility-estimators-from-ohlc-data/)
+- [从 Kalman 直觉到 Mamba 的状态空间模型](https://ml4trading.io/primer/state-space-models-from-kalman-intuition-to-mamba/)
+- [平稳性检验：ADF、KPSS 与滚动稳定性信号](https://ml4trading.io/primer/stationarity-tests-adf-kpss-and-rolling-stability-signals/)
+- [结构突变诊断与距突变时间特征](https://ml4trading.io/primer/structural-break-diagnostics-and-time-since-break-features/)
+- [风险控制中的波动率预测机制](https://ml4trading.io/primer/volatility-forecasting-mechanics-for-risk-control/)
+- [作为特征提取器的 GARCH、EGARCH 与 HAR 波动率模型](https://ml4trading.io/primer/volatility-models-as-feature-extractors-garch-egarch-and-har/)
+
+**高级**
+
+- [时间序列的贝叶斯推断与 MCMC](https://ml4trading.io/primer/bayesian-inference-and-mcmc-for-time-series/)
+- [分数阶差分：保留记忆并去除单位根](https://ml4trading.io/primer/fractional-differencing-keeping-memory-without-keeping-the-unit-root/)
+- [金融序列的路径签名与对数签名](https://ml4trading.io/primer/path-signatures-and-log-signatures-for-financial-sequences/)
+- [用于特征工程的状态模型：HMM、马尔可夫转换与分布聚类](https://ml4trading.io/primer/regime-models-for-feature-engineering-hmms-markov-switching-and-distributional-clustering/)
+- [用于特征工程的状态空间模型与 Kalman 滤波](https://ml4trading.io/primer/state-space-models-and-kalman-filtering-for-feature-engineering/)
+- [将不确定性作为特征](https://ml4trading.io/primer/uncertainty-as-a-feature/)
+- [多尺度诊断与因果特征设计中的小波](https://ml4trading.io/primer/wavelets-for-multi-scale-diagnostics-and-causal-feature-design/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

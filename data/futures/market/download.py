@@ -122,6 +122,34 @@ def get_partition_path(data_dir: Path, product: str, year: int) -> Path:
     return get_hive_base_path(data_dir) / f"product={product}" / f"year={year}" / "data.parquet"
 
 
+def get_contract_symbols_path(data_dir: Path) -> Path:
+    """连续合约 bar 所用编号到代码表的路径。"""
+    return data_dir / "futures" / "market" / "continuous" / "contract_symbols.parquet"
+
+
+def write_contract_symbols(data_dir: Path, dataset: str) -> int:
+    """解析小时 bar 中所有 instrument id 并写入代码映射。
+
+    连续合约按成交量排名，代码提供 bar 实际合约及到期月份。查询不收费，返回成功解析的编号数。"""
+    from data.futures.contracts import resolve_contract_symbols
+
+    bars = pl.scan_parquet(
+        get_hive_base_path(data_dir) / "product=*" / "year=*" / "data.parquet",
+        hive_partitioning=True,
+    )
+    span = bars.select(
+        pl.col("instrument_id").unique().implode().alias("ids"),
+        pl.col("timestamp").min().dt.date().alias("start"),
+        (pl.col("timestamp").max().dt.date() + timedelta(days=1)).alias("end"),
+    ).collect()
+    ids = span["ids"][0].to_list()
+    symbols = resolve_contract_symbols(ids, span["start"][0], span["end"][0], dataset=dataset)
+    path = get_contract_symbols_path(data_dir)
+    symbols.write_parquet(path)
+    print(f"Contract symbols: {len(ids):,} instrument ids -> {path}")
+    return len(ids)
+
+
 def list_existing_years(data_dir: Path, product: str) -> list[int]:
     """列出指定品种已有数据的年份。"""
     product_dir = get_hive_base_path(data_dir) / f"product={product}"
@@ -566,6 +594,9 @@ Examples:
 
     # Force re-download specific years
     python cme_futures.py --product ES --year 2024 --force
+
+    # Rewrite only the instrument-id-to-ticker table (no data billed)
+    python cme_futures.py --symbology-only
         """,
     )
 
@@ -640,6 +671,11 @@ Examples:
         help="Path to config YAML (default: config/cme_futures.yaml)",
     )
     parser.add_argument(
+        "--symbology-only",
+        action="store_true",
+        help="Only (re)write the instrument-id-to-ticker table for the bars on disk (free)",
+    )
+    parser.add_argument(
         "--parallel",
         "-j",
         type=int,
@@ -661,7 +697,11 @@ Examples:
     # 获取数据目录
     data_dir = resolve_data_dir(None)
 
-    # 确定待处理品种
+    if args.symbology_only:
+        write_contract_symbols(data_dir, config.dataset)
+        return 0
+
+    # 确定本次处理的品种。
     if args.products:
         products = args.products
     else:
@@ -742,6 +782,8 @@ Examples:
         print("All products are up to date!")
         if not args.force:
             print("Use --force to re-download anyway.")
+            if not get_contract_symbols_path(data_dir).exists():
+                write_contract_symbols(data_dir, config.dataset)
             return 0
 
     # 费用估算：任何下载前都必须先估算。对实际将请求的品种，
@@ -825,6 +867,9 @@ Examples:
     if "skipped" in stats:
         print(f"Skipped: {stats['skipped']}")
     print(f"Failed: {stats['failed']}")
+
+    if stats["downloaded"]:
+        write_contract_symbols(data_dir, config.dataset)
 
     return 0
 

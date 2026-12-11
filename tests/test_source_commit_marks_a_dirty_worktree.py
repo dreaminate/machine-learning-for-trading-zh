@@ -1,11 +1,15 @@
-"""记录的 commit 必须说明它是否对应运行所读取的代码树。
+"""A recorded commit has to say whether it describes the tree the run read.
 
-注册表行中的 `git_commit` 和 `runtime_provenance` 中的 `source_commit`，在写入时都记录为 HEAD，完全不检查 worktree。从带有未提交修改的
-checkout 启动的运行，会标注一个不可能生成该结果的源码；而该行看起来却与源码可追溯的行完全相同（ml4t/agent-workspace#1162）。
+`git_commit` on a registry row, and `source_commit` inside `runtime_provenance`,
+were both HEAD at write time with nothing consulting the worktree. A run started
+from a checkout carrying uncommitted edits attested a source that could not have
+produced it, and the row read exactly like one whose source is addressable.
 
-只能从现在开始添加标记：没有标记的历史行不代表代码树干净，因为用于比较的代码树已经不存在。
+Marking is only possible going forward: an unmarked historical row is not a clean
+one, because the tree it would have been compared against is gone.
 
-此模块仅导入 `utils.runtime` 及标准库，不依赖更重的组件，因此可在不含 torch 的 `test-unit` job 中运行。
+This module imports nothing heavier than `utils.runtime`, which is stdlib-only, so
+it runs in the torch-free `test-unit` job.
 """
 
 from __future__ import annotations

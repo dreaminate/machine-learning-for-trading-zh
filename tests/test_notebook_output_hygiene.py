@@ -112,6 +112,8 @@ def test_an_already_rewritten_path_is_not_rewritten_again() -> None:
     [
         # 绝对路径写法，由全新渲染产生。
         ("/home/stefan/ml4t/public-teach-e/10_text/out.parquet", "10_text/out.parquet"),
+        ("/Users/reader/ml4t/public-demo/out.parquet", "out.parquet"),
+        ("/Users/reader/ml4t/code/data/prices.parquet", "data/prices.parquet"),
         (
             "/home/runner/ml4t/public/16_strategy_simulation/fig.png",
             "16_strategy_simulation/fig.png",

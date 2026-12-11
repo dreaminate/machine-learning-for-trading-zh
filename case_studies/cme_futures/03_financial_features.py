@@ -83,6 +83,7 @@ from case_studies.utils.feature_engineering import (
 )
 from case_studies.utils.warning_policy import apply_notebook_warning_policy
 from data import load_cme_futures
+from data.futures.contracts import annualized_carry, expiry_ordered_curve
 from utils.artifact_specs import resolve_label_horizon
 from utils.paths import display_path, get_case_study_dir
 from utils.style import COLORS, show_plotly_with_alt, style_subplot_titles
@@ -216,27 +217,19 @@ print(f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 )
 
 # %% [markdown]
-# <a id="c-feature-construction-one-subsection-per-family"></a>
-#
 # ## C. 特征构建：每个特征族各占一个小节
-#
-# <a id="c1-term-structure"></a>
 #
 # ### C.1 期限结构
 #
-# Carry 表示近月合约结算价高于次近月合约的幅度，占近月价格的比例，再乘以 12：
+# Carry 是近月与下一到期合约的价格比取对数，再按两者到期间隔年化。
 #
-# $$c_{p,t} = 12 \times \frac{F^{(0)}_{p,t} - F^{(1)}_{p,t}}{F^{(0)}_{p,t}}$$
+# $$c_{p,t} = \frac{12}{m^{(1)}_{p,t} - m^{(0)}_{p,t}} \, \ln \frac{F^{(0)}_{p,t}}{F^{(1)}_{p,t}}$$
 #
-# 其中上标表示合约位置，$F^{(0)}$ 是近月合约，$F^{(1)}$ 是次近月合约。近月合约价格高于远月合约时，carry 在 **backwardation** 状态下为正；
-# 近月合约价格更低时，carry 在 **contango** 状态下为负。
+# 上标按当日报价合约的到期顺序排列，$F$ 是结算价，$m$ 是合约月份。近月比远月贵的 **backwardation** 对应正值，近月较便宜的 **contango** 对应负值。
 #
-# 乘以 12 可以把月度价差年化；这 30 种产品中有 4 种能源曲线确实按月挂牌合约。其余 26 种按季度或不规则周期挂牌，因此对它们而言，12 只是尺度因子，
-# 不是年化率。所有产品、所有日期乘的都是同一个常数，所以不会改变排序或 z 分数；但它不能使能源曲线的 carry 水平与国债曲线具有可比性，
-# 这也是 C.5 还要在各自板块内对 carry 排序的原因。
+# 面板中的三个 position 是 Databento 的成交量排名。换月附近，即将到期的合约可能落到替代合约之后的 position 1。因此用第 2 章聚合时保留的 `contract_month` 构造曲线并计算间隔：能源通常相隔一个月，金融品种三个月，谷物与畜牧品种则不规则。除以间隔后，各品种 carry 都按年表示，C.5 节可据此做横截面排名。
 #
-# 曲率是三个期限之间的二阶差分：曲线可以处于 backwardation 状态，同时仍然弯曲；两者分别说明曲线压力所在的位置和形态。每种指标在每个产品日期上
-# 只有一个值，供三个合约位置共享；由于 B 节所述原因，两者都读取 `raw_close`。
+# 曲率等于第一至第二个合约的 carry 减去第二至第三个合约的 carry，两者均已年化。处于 backwardation 的曲线也可能弯曲，水平和弯曲程度描述不同位置的压力。每个品种日期只有一个值，三个 position 共用，并按 B 节说明使用 `raw_close`。
 #
 # 下方的平滑、z 分数和变化量窗口覆盖曲线实际报价的交易时段，而非面板中的每个时段。若某个产品日期没有第二个合约成交，就没有 carry；
 # 若保留该日期作为缺口，其后三周的平滑水平都会变成 null。`build_features` 中的左连接会将这些日期补回，并把 carry 设为 null。z 分数截断在五个标准差。
@@ -250,17 +243,11 @@ print(f"{bars['timestamp'].min()} to {bars['timestamp'].max()}")
 def term_structure(bars: pl.DataFrame) -> pl.DataFrame:
     """按产品日期计算 carry、曲率及各自相对于该产品的异常程度。"""
     smoothing = WINDOWS["carry_smoothing"]
+    near = annualized_carry(pl.col("f0"), pl.col("f1"), pl.col("m0"), pl.col("m1"))
+    far = annualized_carry(pl.col("f1"), pl.col("f2"), pl.col("m1"), pl.col("m2"))
     curve = (
-        bars.filter(pl.col("position") <= 2)
-        .pivot(on="position", index=["product", "timestamp"], values="raw_close")
-        .rename({"0": "c0", "1": "c1", "2": "c2"})
-        .sort(["product", "timestamp"])
-        .with_columns(
-            ((pl.col("c0") - pl.col("c1")) / pl.col("c0") * 12).alias("carry_pct"),
-            ((pl.col("c0") - 2 * pl.col("c1") + pl.col("c2")) / pl.col("c1")).alias(
-                "curve_curvature_norm"
-            ),
-        )
+        expiry_ordered_curve(bars.filter(pl.col("position") <= 2))
+        .with_columns(near.alias("carry_pct"), (near - far).alias("curve_curvature_norm"))
         .drop_nulls("carry_pct")
     )
     band = LEVEL["carry_regime_band"]
@@ -289,7 +276,7 @@ def term_structure(bars: pl.DataFrame) -> pl.DataFrame:
             rolling_zscore("carry_21d", w, "product").clip(-5.0, 5.0).alias(f"carry_zscore_{w}d")
             for w in WINDOWS["carry_zscore"]
         ],
-    ).drop("c0", "c1", "c2")
+    ).drop("f0", "f1", "f2", "m0", "m1", "m2")
 
 
 # %% [markdown]
@@ -596,9 +583,7 @@ assignment = assign_families(feature_cols, FAMILIES)
 register_frame(FAMILIES, feature_cols).select(["family", "columns", "role", "representation"])
 
 # %% [markdown] tags=["results"]
-# 矩阵包含 **62 个特征**，共 **310,866 行**，覆盖 **30 种产品**和三个合约位置，时间范围为 **2011-02-01** 至 **2025-12-31**。
-# 缺失值规则剔除了 **1,912 行**。超过 **2011-12-21** 的预热边界后，任一月份覆盖率最低的特征族为期限结构，覆盖率为 **0.906**：
-# carry 需要第二个挂牌合约，曲率需要第三个，因此只挂牌近月和次近月的产品无法在面板中计算曲率。
+# 矩阵包含 **62 个特征**、**310,866 行**、**30 个品种**及三个合约 position，日期为 **2011-02-01** 至 **2025-12-31**。空值规则删除了 **1,912 行**。越过 **2011-12-21** 的预热边界后，各月份覆盖率最低的特征家族为期限结构，最低覆盖率 **0.910**。Carry 需要第二个挂牌合约，曲率需要第三个；只有两个报价合约时，面板无法填出曲率。
 
 # %% [markdown]
 # 下方的预热边界取自登记表中的最长回看窗口，从面板首个时段向前计数；到这一天，所有已声明窗口都已积累所需时段数。
@@ -697,11 +682,11 @@ plot_feature_distributions(
     alt=(
         "Six histograms in two rows. The three level features - the raw carry spread, its "
         "smoothed version and its one-month change - are all sharply peaked at zero with long "
-        "thin tails to either side. The 63-session z-score below them is a broad, roughly "
-        "symmetric bell spanning about minus three to three. The two percentiles spread across "
+        "thin tails to either side. The 63-session z-score below them is a broad bell with two "
+        "shallow humps, spanning about minus three to three. The two percentiles spread across "
         "their whole range instead, both of them combed into discrete teeth: the unconditional "
         "ranking has teeth across the full zero-to-one-hundred axis with the tallest at either "
-        "end, and the within-sector one is reduced to a few tall spikes because a sector holds "
+        "end, and the within-sector one is reduced to about a dozen tall spikes because a sector holds "
         "only three to six products to rank within."
     ),
 )
@@ -723,8 +708,8 @@ plot_cross_sectional_dispersion(
     alt=(
         "Shaded band of the 10th to 90th percentile of front-month carry by month, with the "
         "median drawn through it. The median stays close to zero throughout. The band spans "
-        "roughly minus 0.15 to plus 0.15 in calm periods and never narrows to nothing; it "
-        "reaches below minus 0.7 in 2020 and widens again through 2021 and 2022."
+        "roughly minus 0.1 to plus 0.05 in calm periods and never narrows to nothing; it "
+        "reaches below minus 0.7 in 2020 and above plus 0.5 in 2022."
     ),
 )
 
@@ -760,7 +745,7 @@ clusters = plot_redundancy_clusters(
 )
 
 # %% [markdown] tags=["results"]
-# 在 $|\rho_s| = 0.7$ 处切分冗余树后，**62 列**特征留下 **25 个簇**；因此矩阵中远超一半的列，都重复了其他列已经承载的排序信息。
+# 在 $|\rho_s| = 0.7$ 处切分冗余树，**62** 列形成 **23 个簇**，说明超过一半的列重复了其他列已有的排序信息。
 
 # %%
 print(f"{len(set(clusters.values()))} clusters over {len(feature_cols)} features at cut {CUT}")
@@ -799,20 +784,17 @@ plot_persistence(
     entity="product",
     max_lag=4 * DECISION_CYCLE,
     decision_dates=DECISION_DATES,
-    title="Carry's ordering is the least stable across rebalances",
+    title="Feature autocorrelation and rank stability across rebalances",
     subtitle=f"Front month; median over products to {4 * DECISION_CYCLE} sessions",
     alt=(
-        "Two panels. On the left, autocorrelation against lag: four of the five start near one "
-        "and the raw carry starts near 0.8, and all of them decay over twenty sessions. The "
-        "three-month return and the one-month volatility fall slowest, to roughly 0.6, while the "
-        "carry z-score falls fastest and reaches zero; the raw carry drops steeply over the first "
-        "ten sessions and then flattens near 0.27, and the oscillator ends near 0.2. The "
-        "bootstrap ribbon is widest around the raw carry and around the carry z-score as it "
-        "approaches zero, and narrow elsewhere. On the right, the cross-sectional rank "
-        "correlation between consecutive weekly "
-        "rebalances puts the one-month volatility highest at nearly one and the raw carry lowest "
-        "at roughly 0.6, with the oscillator, the three-month return and the carry z-score "
-        "between."
+        "Two panels. On the left, autocorrelation against lag: all five start between 0.9 and "
+        "one and decay over twenty sessions. The raw carry, the three-month return and the "
+        "one-month volatility fall slowest, to between roughly 0.55 and 0.65; the carry z-score "
+        "falls to about 0.35, and the oscillator falls fastest, to about 0.2. The bootstrap "
+        "ribbon is widest around the carry z-score and narrow elsewhere. On the right, the "
+        "cross-sectional rank correlation between consecutive weekly rebalances puts the "
+        "one-month volatility highest at nearly one, the raw carry, the carry z-score and the "
+        "three-month return close behind at about 0.88, and the oscillator lowest at about 0.68."
     ),
 )
 
@@ -913,10 +895,10 @@ fig.update_layout(height=400)
 show_plotly_with_alt(
     fig,
     "Bar chart of carry on one date, one bar per product, sorted from most negative to most "
-    "positive and coloured by regime. Lean hogs sits furthest into contango at the left and "
-    "natural gas furthest into backwardation at the right, each roughly twice the size of any "
-    "other bar. Between them the bars shrink to almost nothing, so most of the universe is close "
-    "to flat and the two extremes carry the spread.",
+    "positive and coloured by regime. Natural gas sits furthest into backwardation at the right, "
+    "about nine times the next bar, and lean hogs furthest into contango at the left, about "
+    "twice the next. Between them the bars shrink to almost nothing, so most of the universe is "
+    "close to flat and the two extremes carry the spread.",
 )
 
 # %% [markdown]
@@ -988,8 +970,6 @@ render_quality_report(report)
 # 因此会保留而非删除；其数量与标签文件末尾缺失行数一致，是核对两个阶段对样本结束位置理解是否一致的最简便方法。
 #
 # %% [markdown]
-# <a id="key-takeaways"></a>
-#
 # ## 要点
 #
 # - **编写特征前先明确时序约定。** 登记表在配置中固定每个特征族的回看窗口和滞后期；预热期断言、时序图，以及读者可运行的审查都会读取这些数值，
@@ -999,13 +979,9 @@ render_quality_report(report)
 # - **通过构建过程检验隔离，而非只靠检查。** 隐去较晚日期后重建面板并比较数值，可以捕捉任何跨全样本拟合的变换，包括此前无人标记出来的变换。
 # - **建模前先读懂矩阵。** 分布、离散度、冗余和衰减都会限制特征用途：没有截面差异的特征无法排序；排序在再平衡周期内衰减的特征也无法按该频率交易。
 #
-# <a id="known-limitations"></a>
-#
 # ### 已知局限
 #
-# - Carry 根据前两个合约位置计算，而二者的期限间隔取决于产品自身的挂牌周期：四种能源曲线相隔一个月，股指、国债和货币合约相隔三个月；
-#   金属、谷物和畜牧业合约则相隔一到三个月，周期不规则，间隔也会在年内变化。所有产品都乘以同一个 12，因此 carry 水平只有在月度周期上才是年化率，
-#   且不同板块之间不可比较——这正是同时保留板块内和不分板块百分位数的原因。若要使水平可比，需要每个合约自己的到期日，而连续合约面板没有该信息。
-# - 展期周标记只是日历近似，并非合约自己的到期日。季度周期的产品不会每月展期，但该标记仍为所有产品标出每个月的最后一周。
-# - 曲率需要第三个期限，因此面板只包含两个期限时该值为 null。
-# - 此处的每个特征都是预先写定的规则。`04_model_based_features` 会增加由模型输出构成的特征，其规则由数据估计。
+# - Carry 的间隔按挂牌代码中的完整合约月计算。到期日在各月的具体日期不同，也按相差一、二或三个月处理。
+# - 换月周标记是日历近似，对所有品种都标记每月最后一周，季度周期品种实际并不每月换月。
+# - 曲率需要第三个期限，只有两个合约时为空。
+# - 这里的特征都来自预先写定的规则。`04_model_based_features` 加入从数据估计规则、由模型输出的特征。

@@ -8,7 +8,8 @@ from pathlib import Path
 import case_studies.utils.registry as registry
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-AUDITED_LINEAGE_SHA256 = "7b9a8626f2d337d00ad33d992a35f6dca176ad375ed484b75d60737e22f44e0d"
+# 已核对中文版本只翻译两段 docstring，可执行 AST 与上游 0913839d 一致。
+AUDITED_LINEAGE_SHA256 = "98beae5111a9b5e2009f8c63f5af437b22ec770b95650f3539516274884da2c0"
 
 
 def test_registry_lineage_source_matches_audited_fixture_bytes() -> None:

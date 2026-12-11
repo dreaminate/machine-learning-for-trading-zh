@@ -152,19 +152,12 @@ prices = load_backtest_prices_for(
     max_symbols=MAX_SYMBOLS,
 )
 
-# `MAX_SYMBOLS` 会缩小价格面板，但该缩减没有传入 `backtest_hash`，因此同一预测上的缩减运行与完整运行哈希相同，第二次运行会复用第一次运行的结果
-# （ml4t/agent-workspace#911）。`14_backtest` 和 `15_portfolio_management` 会将交易股票池写入所构建的规格，
-# 从而为缩减运行建立独立身份；本笔记本则通过 `ensure_backtest_spec` 继续使用每个保留配置的规格，而该函数没有接收股票池参数的接口，
-# 因此无法在此为缩减运行构造独立身份。
-# 规范层级拒绝缩减运行，以免缩窄后的结果进入书中指标所用的注册表，也避免两者在同一注册表中相互排名：
-# 本笔记本使用 `register=True` 注册结果，而 `resolve_best_backtest_runs` 会按某一阶段的所有回测取 Sharpe 最高值；
-# 在 12 只股票上取得的 Sharpe 会排在全股票池结果之前。
-# CI 会通过上方参数单元配置预览层级和工作区，因此缩减任务不会受影响。
+# `MAX_SYMBOLS` 缩小价格面板却未进入 `backtest_hash`，会让缩小与完整运行碰撞。`14_backtest`、`15_portfolio_management` 在新构建的规格中声明标的范围；本 notebook 通过 `ensure_backtest_spec` 沿用存量规格，无对应参数。因此规范层拒绝缩小运行，避免 `register=True` 把窄范围结果写入正式注册表，并被 `resolve_best_backtest_runs` 当作更优 Sharpe。CI 使用参数单元配置的预览工作区，缩小任务仍可运行。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 

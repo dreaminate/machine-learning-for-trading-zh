@@ -72,7 +72,7 @@ from case_studies.cme_futures.research_workflow import (
     run_official_backtest_requests,
     strategy_request_frame,
 )
-from case_studies.research.population import supersedes_for_run
+from case_studies.research.population import SUPERSEDES_LIVE, supersedes_for_run
 from case_studies.utils.strategy_analysis import resolve_solvent_carrier
 from case_studies.utils.sweep_config import get_cost_grid_bps
 
@@ -81,9 +81,9 @@ EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_LABELS: list[str] = []
 
-# 成本种群以其名称为键保持不可变，因此若本次运行的成员发生变化，就必须说明它将退役哪一代。任何上游变更都会改变回测身份和成员——例如修正标签、变更核算字段，或在注册表重置后重跑；若未说明替代对象，`OfficialPopulation.create` 会拒绝在已有名称下写入不同的成员列表。此处以字面量声明该参数，使按当前提交版本运行笔记本时会重新计算已有记录中的种群。首次创建快照时留空。
+# 成本总体的名称绑定不可变。标签、核算字段或注册表重置后重跑使成员改变时，`OfficialPopulation.create` 要求声明替代哪代。`"live"` 启动时解析当前代，全新检出直接写入首个快照。
 COST_POPULATION = "cme_futures-cost-validation-v1"
-SUPERSEDES_COST_POPULATION: str = ""
+SUPERSEDES_COST_POPULATION: str = SUPERSEDES_LIVE
 
 # %% [markdown]
 # <a id="fixed-inputs"></a>
@@ -141,7 +141,7 @@ for total_cost_bps in cost_grid:
             "label": selected_label,
             "signal": strategy["signal"],
             "allocation": strategy.get("allocation"),
-# 保留覆盖，不予清除。此处定价的是风险管理阶段选出的配置；若在此移除覆盖，就会变成对无人选择的策略定价。
+            # 保留覆盖，不予清除。此处定价的是风险管理阶段选出的配置；若在此移除覆盖，就会变成对无人选择的策略定价。
             "risk": strategy.get("risk"),
             "costs": {
                 "commission_bps": total_cost_bps / 2,

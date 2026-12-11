@@ -94,6 +94,26 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "04_fundamental_alternative_
 
 第 4 章的每个 Notebook 执行时间都远少于一分钟，峰值内存低于 3 GB；无需特别标注长时间运行或高内存需求。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+
+**进阶**
+
+- [双时态数据模型与 as-of 查询](https://ml4trading.io/primer/bitemporal-data-models-and-as-of-queries/)
+- [时点特征构造与数据版本](https://ml4trading.io/primer/point-in-time-feature-construction-and-data-vintages/)
+- [具有时间有效性的证券主表与标识符历史](https://ml4trading.io/primer/time-valid-security-masters-and-identifier-histories/)
+- [XBRL 基本面数据实践](https://ml4trading.io/primer/xbrl-fundamentals-in-practice/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

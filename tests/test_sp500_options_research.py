@@ -352,8 +352,8 @@ def test_real_prediction_subset_is_identity_covered_and_preview_only(tmp_path: P
     assert prediction.complete
     assert replayed.hash == prediction.hash
     assert prediction.execution_tier == "preview"
-    # Six columns, not five: a published frame now states the label it was produced under
-    # (ml4t/agent-workspace#887), which is data about the frame and is excluded from the
+    # Six columns, not five: a published frame now states the label it was produced under,
+    # which is data about the frame and is excluded from the
     # digest that pins its content.
     frame = prediction.load()
     assert frame.shape == (10, 6)
@@ -1075,6 +1075,18 @@ def test_official_population_is_snapshotted_before_option_execution(
     )
     monkeypatch.setattr(research_workflow, "load_backtest_prices_for", lambda *a, **k: prices)
     population_name = "sp500-options-test-population"
+
+    # 和相邻测试一样隔离子进程重放，让本测试实际到达“快照先于执行”的检查点。
+    decisions = research_workflow.resolve_short_straddle_decisions(
+        prediction,
+        prices=prices,
+        signal={"method": "equal_weight_top_k", "top_k": 1},
+    )
+    monkeypatch.setattr(
+        research_workflow,
+        "_clean_replay_digests",
+        lambda *_args, **_kwargs: {"liquid-top-1": value_digest(decisions)},
+    )
 
     def fail_after_snapshot(self, **kwargs):
         del self, kwargs

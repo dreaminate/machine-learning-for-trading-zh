@@ -1,14 +1,18 @@
-"""按 population 限定的 baseline 查询为空时，应说明问题所在，而非除以零。
+"""An empty population-scoped baseline read must say what is wrong, not divide by zero.
 
-`sp500_equity_option_analytics/14_backtest` 会根据注册表 populations 发布的 prediction set 限定 baseline 查询。若查询返回空结果，下一步就会执行
+`sp500_equity_option_analytics/14_backtest` scopes its baseline read by the prediction
+sets the registry's populations publish. When that read comes back empty the next thing
+to touch it is
 
     100 * all_baselines.filter(pl.col("sharpe") > 0).height / len(all_baselines)
 
-因此运行以 `ZeroDivisionError: division by zero` 失败，看起来像分析本身有缺陷。实际并非如此：population 已生效，包含 30 个已登记成员，
-但没有一个带有 signal backtest；这是因为夹具只生成到 stage 08，而模型笔记本在 stage 06 和 07 就声明了该 population，没有任何回测对此运行
-(ml4t/agent-workspace#1086)。
+so the run failed as `ZeroDivisionError: division by zero`, which reads like a defect in
+the analysis. It was not: the populations were in force with 30 registered members, none
+of which carried a signal backtest, because the fixture had been generated through stage
+08 and nothing backtests a population the model notebooks declare at stage 06 and 07.
 
-这里直接抽取并执行笔记本中的拒绝逻辑，而不是重新描述一遍，因此当笔记本不再包含该逻辑时，本测试无法继续通过。
+The refusal is lifted out of the notebook and executed here, rather than restated, so this
+cannot pass against a notebook that no longer carries it.
 """
 
 from __future__ import annotations

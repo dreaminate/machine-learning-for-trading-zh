@@ -554,11 +554,49 @@ _UNENFORCED_PREDICTION_REFERENCES = (
     ("holdout_evaluations", "holdout_prediction_hash"),
     ("holdout_staging", "holdout_prediction_hash"),
 )
+# 供 `delete_backtest` 使用，通过回测定位同样两行。预测集保留而回测删除时，相关记录也应删除，避免引用不存在的回测。`delete_prediction_generation` 则按上文原因通过预测列级联。
+_UNENFORCED_GENERATION_BACKTEST_REFERENCES = (
+    ("holdout_evaluations", "holdout_backtest_hash"),
+    ("holdout_staging", "holdout_backtest_hash"),
+)
 
 
 def _existing(db: sqlite3.Connection, refs: tuple[tuple[str, str], ...]) -> list[tuple[str, str]]:
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     return [(table, column) for table, column in refs if table in tables]
+
+
+def _delete_backtest_rows(
+    db: sqlite3.Connection, backtest_hashes: list[str], counts: dict[str, int]
+) -> None:
+    """先删每个回测的引用行，再删 ``backtest_runs`` 行，并累计到 ``counts``。"""
+    backtest_refs = _referencing_tables(db, "backtest_runs", "backtest_hash") + _existing(
+        db, _UNENFORCED_BACKTEST_REFERENCES
+    )
+    for backtest_hash in backtest_hashes:
+        for table, column in backtest_refs:
+            cur = db.execute(f"DELETE FROM {table} WHERE {column} = ?", (backtest_hash,))
+            counts[table] = counts.get(table, 0) + cur.rowcount
+        cur = db.execute("DELETE FROM backtest_runs WHERE backtest_hash = ?", (backtest_hash,))
+        counts["backtest_runs"] = counts.get("backtest_runs", 0) + cur.rowcount
+
+
+def delete_backtest(db_path: Path, backtest_hash: str) -> dict[str, int]:
+    """删除一个回测、所有引用行及其工件目录。
+
+    与 `delete_prediction_generation` 使用同样的模式驱动级联，但保留预测集，用于同一留出预测上的另一策略替代旧回测。返回各表删除行数。"""
+    counts: dict[str, int] = {}
+    with closing(sqlite3.connect(str(db_path))) as db:
+        db.execute("PRAGMA foreign_keys = ON")
+        _delete_backtest_rows(db, [backtest_hash], counts)
+        for table, column in _existing(db, _UNENFORCED_GENERATION_BACKTEST_REFERENCES):
+            cur = db.execute(f"DELETE FROM {table} WHERE {column} = ?", (backtest_hash,))
+            counts[table] = counts.get(table, 0) + cur.rowcount
+        db.commit()
+    directory = db_path.parent / "backtest" / backtest_hash
+    if directory.is_dir():
+        shutil.rmtree(directory)
+    return {table: n for table, n in counts.items() if n}
 
 
 def delete_prediction_generation(db_path: Path, prediction_hash: str) -> dict[str, int]:
@@ -582,15 +620,7 @@ def delete_prediction_generation(db_path: Path, prediction_hash: str) -> dict[st
                 (prediction_hash,),
             )
         ]
-        backtest_refs = _referencing_tables(db, "backtest_runs", "backtest_hash") + _existing(
-            db, _UNENFORCED_BACKTEST_REFERENCES
-        )
-        for table, column in backtest_refs:
-            for backtest_hash in backtests:
-                cur = db.execute(f"DELETE FROM {table} WHERE {column} = ?", (backtest_hash,))
-                counts[table] = counts.get(table, 0) + cur.rowcount
-        cur = db.execute("DELETE FROM backtest_runs WHERE prediction_hash = ?", (prediction_hash,))
-        counts["backtest_runs"] = cur.rowcount
+        _delete_backtest_rows(db, backtests, counts)
         prediction_refs = _referencing_tables(db, "prediction_sets", "prediction_hash") + _existing(
             db, _UNENFORCED_PREDICTION_REFERENCES
         )

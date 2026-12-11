@@ -78,7 +78,7 @@ class TestBiweeklySchedule:
     def test_biweekly_phase_does_not_depend_on_the_window_loaded(self):
         """两个调用方即使加载不同长度的窗口，也必须落在相同的日历日期上。
 
-    若根据解析列表中的位置确定奇偶关系，两个窗口会发生交错：晚一周开始的切分会恰好在另一个切分跳过的周进行再平衡，同一策略也会因读取历史数据的长度不同而登记不同日程。
+        若根据解析列表中的位置确定奇偶关系，两个窗口会发生交错：晚一周开始的切分会恰好在另一个切分跳过的周进行再平衡，同一策略也会因读取历史数据的长度不同而登记不同日程。
         """
         full = resolve_rebalance_timestamps(_weekdays("2020-01-01", "2020-12-31"), "biweekly")
         late = resolve_rebalance_timestamps(_weekdays("2020-04-06", "2020-12-31"), "biweekly")
@@ -88,9 +88,9 @@ class TestBiweeklySchedule:
     def test_gaps_stay_fourteen_days_across_a_52_week_year_boundary(self):
         """2020 年是 53 周的 ISO 年；2021 和 2022 年则各为 52 周。
 
-    采用 ``iso_year * 53 + iso_week`` 形式的计数器，在每个 52 周边界都会跳增两次，从而翻转奇偶性，并在此处产生 7 日或 21 日的间隔。以固定星期一为起点计算经过的周数则不会产生此问题。
+        采用 ``iso_year * 53 + iso_week`` 形式的计数器，在每个 52 周边界都会跳增两次，从而翻转奇偶性，并在此处产生 7 日或 21 日的间隔。以固定星期一为起点计算经过的周数则不会产生此问题。
 
-    窗口跨越两个边界：从 53 周的 2020 年进入 2021 年，以及从 2021 年进入 2022 年。这样选择是因为缺陷会在 52 周年份末尾出现，而本测试旧版未覆盖该位置。本测试还精确断言间隔为 14 天，而非范围；若上限设为 21 天，就会允许缺陷产生的 21 天间隔通过。
+        窗口跨越两个边界：从 53 周的 2020 年进入 2021 年，以及从 2021 年进入 2022 年。这样选择是因为缺陷会在 52 周年份末尾出现，而本测试旧版未覆盖该位置。本测试还精确断言间隔为 14 天，而非范围；若上限设为 21 天，就会允许缺陷产生的 21 天间隔通过。
         """
         ts = _weekdays("2020-10-01", "2022-04-01")
         dates = resolve_rebalance_timestamps(ts, "biweekly").to_list()
@@ -113,7 +113,7 @@ class TestBiweeklySchedule:
     def test_gaps_are_about_fourteen_days(self):
         """按星期一计相隔两周，但周内交易时段会变化。
 
-    再平衡发生在该周最后一个可用交易时段，因此遇到假期缩短的一周时，会在周四结束，与下一周周五相隔 13 天而非 14 天。精确不变量是上方按星期一计算的规则；本测试则限制真实日历可能造成的最大偏差。
+        再平衡发生在该周最后一个可用交易时段，因此遇到假期缩短的一周时，会在周四结束，与下一周周五相隔 13 天而非 14 天。精确不变量是上方按星期一计算的规则；本测试则限制真实日历可能造成的最大偏差。
         """
         ts = _weekdays("2020-01-01", "2020-12-31")
         dates = resolve_rebalance_timestamps(ts, "biweekly").to_list()
@@ -138,9 +138,11 @@ class TestBuildSpecRefusesAnUnlabelledCall:
             )
 
     def test_no_cadence_override_means_the_case_study_default(self):
-        """未声明逐标签频率时，仍会解析为案例研究默认频率。
+        """Declaring no per-label cadence still resolves to the case-study cadence.
 
-    此处传入标签是因为 ``labels.rebalance_step`` 要求每个声明该参数的案例研究都必须提供标签——etfs 就声明了该参数（ml4t/agent-workspace#1028）——而非因为本案例研究覆盖了默认频率。本测试断言的是决策频率。
+        The label is passed because `labels.rebalance_step` makes it mandatory for every
+        case study that declares one - etfs does - not because
+        this case study overrides a cadence. What is asserted here is the cadence.
         """
         from case_studies.utils.backtest_presets import build_backtest_spec
 
@@ -209,7 +211,7 @@ class TestEffectiveScheduleAfterThinning:
             step = get_rebalance_step("sp500_equity_option_analytics", label)
             traded = schedule.to_list()[::step]
             gaps = [(b - a).days for a, b in zip(traded, traded[1:], strict=False)]
-# 10 个交易时段约为 14 个日历日；若步长加倍，间隔就会接近 28 天。
+            # 10 个交易时段约为 14 个日历日；若步长加倍，间隔就会接近 28 天。
             assert max(gaps) <= 18, (label, step, sorted(set(gaps)))
             assert horizon_sessions <= max(gaps) <= 18
 

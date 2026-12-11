@@ -83,6 +83,20 @@ uv run python 06_strategy_definition/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "06_strategy_definition"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

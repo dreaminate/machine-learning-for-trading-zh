@@ -127,13 +127,12 @@ print(f"""=== Protocol Term Sheet ===
 # %%
 prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_symbols=MAX_SYMBOLS)
 
-# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，该缩减并未纳入 `backtest_hash`：使用相同预测进行的缩减运行和全量运行会得到相同哈希，因此第二次运行会直接复用第一次的结果，缩减没有带来任何收益（ml4t/agent-workspace#911）。在计算哈希之前于此处声明该参数后，缩减运行会拥有自己的身份；`run_backtest` 会检查价格面板是否符合声明，并将预测限制到该股票池，因此扫描实际排序的横截面与声明一致，上方的 `n_assets` 也描述同一股票集合。全量运行不声明缩减，并与此前字节级相同。
-# 缩减运行属于预览运行。标准等级会拒绝它，以免缩减结果进入生成教材数值的注册表，也避免两种总体进入同一注册表相互排序：`resolve_best_predictions` 会对某条预测对应的所有回测取 MAX(sharpe)，若少数股票上的 Sharpe 超过全量面板的结果，就会使该配置领先。`us_equities_panel` 16–19 已采用这种方式拒绝该参数；`canonically_refused_parameters` 会从源码读取拒绝规则，因此标准测试夹具会删除该参数名称，而不是传给一个会在首个单元格报错的笔记本。
+# `MAX_SYMBOLS` 缩小价格面板，必须在计算 `backtest_hash` 前写入规格。否则相同预测上的缩小与完整运行哈希相同，后者会误用前者结果。`run_backtest` 核验声明并缩小预测，保证扫描横截面与 `n_assets` 一致，完整运行则不附加声明。缩小运行仅用于预览，规范层拒绝它，避免 `resolve_best_predictions` 对每份预测取 MAX(sharpe) 时，让少数标的上的 Sharpe 与全量结果竞争。`us_equities_panel` 的 16—19 已采用此规则，`canonically_refused_parameters` 从源码读取拒绝参数，使规范夹具不传入它。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
@@ -233,7 +232,7 @@ print(
     f"\nTotal grid: {n_predictions} predictions x {n_schemes} schemes = {total_backtests} backtests"
 )
 
-# 如果网格没有任何方案，这是配置错误，而非结果；问题发生时也不会有提示：`get_entry_schemes_for` 会丢弃横截面无法实现的每个已声明 k，并返回空列表。因此，下方扫描会在零秒内结束，报告零次失败，而之后每节读取的都是本次运行从未写入的注册表。应在此处拒绝执行，此时解释问题的数值仍然可见；不要等到后续单元格首次读取空结果时再触发异常（ml4t/agent-workspace#1075）。
+# 没有可行方案的网格属于配置错误。`get_entry_schemes_for` 删除横截面无法支持的 k 后可能返回空列表，使扫描零秒完成并报告零失败，后文却读取旧注册表。应在仍掌握相关规模信息时明确拒绝。
 if n_schemes == 0:
     raise RuntimeError(
         f"No entry scheme in backtest.sweep.top_k_grid[{LABEL!r}] is feasible on "
@@ -275,7 +274,10 @@ for pred_row in pred_index.iter_rows(named=True):
             prediction_hash=pred_hash,
             initial_cash=bt_config.initial_cash,
             chapter="ch16",
-            # 该标签声明的步长属于回测身份，只有通过 `label=` 才会写入规格。若未传入，下面的哈希不会与任何运行登记的哈希相同，注册表中的所有基准行都会被视为缺失，扫描便会全部重新计算（ml4t/agent-workspace#1028）。
+            # 标签声明的再平衡步长属于回测身份，只能通过 `label=` 传入规格。
+            # 缺少它时，生成的哈希没有任何对应运行，
+            # 已有基线会全部显示缺失，
+            # 扫描因此重复计算。
             label=LABEL,
             signal=signal,
         )
@@ -516,7 +518,7 @@ if not all_signal.is_empty():
         f"| excluded as insolvent: {ruined.height:,}"
     )
 
-# 不调用 tight_layout()：仓库范围内的 matplotlibrc 将 `figure.constrained_layout.use: True` 设为默认值；在此基础上调用 tight_layout() 会使 matplotlib 切换布局引擎，并在图下方的 stderr 区块中输出提示。参见 ml4t/agent-workspace#1106。
+# matplotlibrc 已全局启用 `figure.constrained_layout.use: True`，再调用 tight_layout() 会切换布局引擎，并在图下打印警告。
 show_with_alt(
     fig,
     "Two panels over the solvent baseline backtests: on the left a histogram of validation Sharpe "

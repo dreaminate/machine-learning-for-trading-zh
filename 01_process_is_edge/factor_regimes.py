@@ -14,8 +14,6 @@
 # ---
 
 # %% [markdown]
-# <a id="factor-based-regime-detection"></a>
-#
 # # 基于因子的市场状态识别
 #
 # **第 1 章 · §1.4 跟踪变化中的市场状态**
@@ -30,8 +28,6 @@
 # 因子收益向量视为从少数几个多元正态分布之一抽取的样本，同时推断这些分布本身，以及每个月最可能来自哪个
 # 分布。输入数据来自 AQR Century of Factor Premia 数据集，包含九种因子策略的月收益，时间始于 1927 年。
 #
-# <a id="learning-objectives"></a>
-#
 # ## 学习目标
 #
 # 完成本 Notebook 后，你将能够：
@@ -42,21 +38,15 @@
 # - 衡量各因子在每个聚类中的收益，并说明市场环境恶化时哪些因子能够相互分散风险。
 # - 解释为什么在全样本上拟合得到的标签不能用作交易信号。
 #
-# <a id="book-reference"></a>
-#
 # ## 书中对应内容
 #
 # 第 1 章第 1.4 节“跟踪变化中的市场状态”。配套 Notebook `macro_regimes` 则根据宏观经济指标估计市场状态。
 #
-# <a id="prerequisites"></a>
-#
 # ## 前置条件
 #
-# - 了解月度收益序列和标准化，即减去均值、除以标准差，使尺度不同的序列对距离的贡献具有可比性。
-# - 准备好 AQR Century of Factor Premia 数据集；`AQRFactorProvider` 会从 `ML4T_DATA_PATH` 下的
-#   `data/factors/aqr` 目录读取数据。若文件缺失，可运行 `uv run python data/factors/aqr_download.py` 下载。
-#
-# <a id="what-this-notebook-establishes-and-what-it-does-not"></a>
+# - 高斯混合模型，以及这里比较的两类不同标准：BIC、AIC 根据参数数量惩罚拟合似然，轮廓系数衡量簇之间的几何分离程度。下文解释各项标准偏好什么，以及结论不一致意味着什么。此处假定读者了解 `GaussianMixture.fit` 使用的 EM 算法。可在本仓库 `second-edition` 分支的 `13_unsupervised_learning/03_clustering_algorithms/` 中学习：`06_gaussian_mixture_models.ipynb` 先演示期望与最大化步骤，再拟合这里使用的模型，旁边的 `02_kmeans_implementation.ipynb` 手工实现 k-means。相关统计概念见 https://ml4trading.io/primer/。
+# - 月收益序列及标准化，即减去均值并除以标准差，使不同尺度的序列对距离有可比的贡献。
+# - AQR Century of Factor Premia 数据集。`AQRFactorProvider` 从 `ML4T_DATA_PATH` 下的 `data/factors/aqr` 读取，缺失时运行 `uv run python data/factors/aqr_download.py` 下载。
 #
 # ## 本 Notebook 能说明什么、不能说明什么
 #

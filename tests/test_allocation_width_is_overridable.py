@@ -1,19 +1,29 @@
-"""所有 allocation 笔记本都必须遵守启动器传入的宽度。
+"""Every allocation notebook has to honour a width the launcher passes.
 
-Papermill 会将给定的每个参数注入单独的单元格，因此该名称在运行时总会绑定。override 是否生效，取决于笔记本是否读取它。
-四本 allocation 笔记本会无条件调用 `get_top_n_predictions`，却从不读取 `TOP_N_PREDICTIONS`；因此，即使运行时传入该参数，sweep 仍按 `setup.yaml`
-声明的宽度运行，只在几百条日志中打印一条提示性的 `Passed unknown parameter`，然后**以 0 退出**——registry 新增了行，所有 identity 和隔离检查都通过，
-但没有任何提示说明宽度未生效。2026-09-18，这导致一次针对 `sp500_options` 的完整 canonical-tier sweep 被以 999 为宽度启动，而它只推进了 46 个 prediction set；
-最终仅因一个私有 pin 记录了 sweep 实际未达到的数值才被发现（`ml4t/agent-workspace#1200`）。
+Papermill injects every parameter it is given into a cell of its own, so the name is always
+bound at run time. What decides whether the override does anything is whether the notebook
+reads it. Four allocation notebooks called `get_top_n_predictions` unconditionally and never
+read `TOP_N_PREDICTIONS`, so a run that passed one swept the width `setup.yaml` declares,
+printed one advisory `Passed unknown parameter` line among a few hundred, and **exited 0** -
+the registry gained rows, every identity and isolation check passed, and nothing said the
+width had not moved. On 2026-09-18 that cost a full canonical-tier `sp500_options` sweep
+launched at 999 against 46 advancing prediction sets, caught only because a private pin
+recorded a number the sweep never reached.
 
-设置了三项断言，因为其中任一项都能捕获另外两项可能漏掉的问题：
+Three assertions, because each passes on a notebook the other two catch:
 
-- 参数单元会绑定该名称。Papermill 注入的单元紧跟在参数单元之后，因此若笔记本没有绑定该名称，该名称就只来自注入；任何未传入该名称的运行都会触发 `NameError`。
-- Papermill 的 inspector 能在参数单元中看到该名称。这并不决定 override 是否会生效——2026-09-19 的测量显示，包含 `X: int | None = None` 的单元仍会接收
-  `X = 111` 并打印它——但 inspector 会控制 `Passed unknown parameter` 警告；若它无法解析某个名称，就会对笔记本确实会使用的参数错误地发出该警告。
-  这是此类故障唯一的运行时信号，发出错误警告比没有警告更糟。
-- `TOP_N_PREDICTIONS` 必须传递到读取已声明宽度的语句；否则 override 虽然绑定，随后却会被覆盖。这正是实际缺陷，也是 `fx_pairs` 曾出现的情况：
-  名称已绑定，却只有缩减守卫读取它，而宽度实际来自 `TOP_N_CONFIGS`。
+- the parameters cell binds the name. Papermill's injected cell comes after that one, so a
+  notebook that does not bind it has the name only from the injection and raises `NameError`
+  on any run that does not pass it;
+- papermill's inspector can see it there. This is not what makes the override land - measured
+  2026-09-19, a cell holding `X: int | None = None` still receives `X = 111` and prints it -
+  but the inspector drives the `Passed unknown parameter` warning, so a name it cannot parse
+  makes that line fire on a parameter the notebook does honour. The warning is the only
+  runtime signal this failure has, and a false one is worse than none;
+- `TOP_N_PREDICTIONS` reaches the statement that reads the declared width, or the override is
+  bound and then overwritten. That is the defect itself, and the shape `fx_pairs` had, where
+  the name was bound, read only by the narrowing guard, and the width came from
+  `TOP_N_CONFIGS`.
 """
 
 from __future__ import annotations

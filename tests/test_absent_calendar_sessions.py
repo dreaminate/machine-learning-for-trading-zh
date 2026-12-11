@@ -1,11 +1,15 @@
-"""``absent_calendar_sessions`` 能识别异常打印过滤器无法覆盖的另一类缺失情况。
+"""``absent_calendar_sessions`` sees the direction a stray-print filter cannot.
 
-仓库中每个 panel 都通过同一种方式检查：逐一确认其中的日期是否为交易所开市日，并丢弃检查失败的日期。若交易所开市但 archive 从未打印该交易日，
-就没有对应行可供检查，因此检查会静默地略过它——没有异常，所有查询都成功，但某一天的数据行已经缺失。`us_equities_panel` 唯一缺失的交易日
-2017-11-08，直到两个无关指标的计数恰好相差 1 才被发现（agent-workspace #1050）。
+Every panel in the repo is checked one way: each date it carries is asked whether the exchange
+held a market, and the dates that fail are dropped. A session the exchange held that the archive
+never printed leaves no row to ask about, so that check passes over it in silence - nothing
+raises, every query succeeds, and one day's rows are gone. `us_equities_panel`'s single missing
+session, 2017-11-08, was found only because two counts of an unrelated quantity came out one
+apart.
 
-这里将日期直接写入测试，而不是从 archive 读取，因此每个测试都能明确说明所覆盖的情况——完整的一周、其中缺少一个交易日、节假日或异常打印——
-且不依赖当前检出的是哪份数据。
+The dates here are written down rather than read from the archive, so each test states the shape
+it is about - a complete week, a hole in one, a holiday, a stray print - and does not depend on
+which data checkout is present.
 """
 
 from __future__ import annotations

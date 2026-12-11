@@ -62,12 +62,14 @@ from case_studies.utils.conformal import (
     ensure_conformal_calibration_identity,
     holdout_conformal_embargo_steps,
 )
+from case_studies.utils.notebook_contracts import require_bool_parameter
 from case_studies.utils.registry import (
     backtest_run_status,
     canonical_json,
     compute_hash,
     read_predictions,
 )
+from case_studies.utils.registry.maintenance import delete_backtest
 from case_studies.utils.strategy_analysis import resolve_solvent_carrier
 from utils.paths import get_case_study_dir
 
@@ -76,6 +78,8 @@ CASE_STUDY_ID = "cme_futures"
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 MAX_SYMBOLS = 0
+# 是否允许替代其他策略的留出回测，默认关闭，与 `17_holdout_predictions` 在模型侧使用同一个开关。
+REPLACE_HOLDOUT = False
 
 # %%
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
@@ -244,7 +248,7 @@ spec["entity_contract"] = {
 if NEEDS_CALIBRATION:
     spec = ensure_conformal_calibration_identity(spec, holdout_embargo_steps=embargo_steps)
 
-# 该窗口每次只承载一个回测，原因与 `15` 限制每次只能承载一个预测版本相同。`15` 的防护针对模型——训练身份和检查点——因此无法覆盖此处的情况：改变配置器、风险覆盖、成本水平或校准，会使用相同的留出预测，却产生不同回测结果。
+# 窗口同一时刻只保存一个回测，与 `17` 只保存一个预测代的原则相同。模型侧检查只看训练身份和检查点，无法识别分配器、叠加、成本或校准改变后，同一预测产生的不同回测结果。
 #
 # 防护检查的是回测哈希，而不是逐字段比较。所有会改变结果的输入都通过构造纳入该哈希；若防护改为逐字段列举，就必须覆盖全部输入——它最初曾只比较 `strategy`，漏掉了位于该块之外的成本配置和校准身份。
 #
@@ -258,15 +262,19 @@ superseded_backtests = sorted(
     }
     - {prospective_hash}
 )
-if superseded_backtests:
+require_bool_parameter("REPLACE_HOLDOUT", REPLACE_HOLDOUT)
+if superseded_backtests and not REPLACE_HOLDOUT:
     raise RuntimeError(
         "the holdout window already carries a backtest of a different configuration: "
         + ", ".join(superseded_backtests)
-        + f". This run would register {prospective_hash} and has not run. Same rule as "
-        "17_holdout_predictions: discarding the earlier result would not undo having "
-        "observed it, so there is no switch here. Leave the selection where it was, or "
-        "retire the earlier evaluation through the registry's lifecycle."
+        + f". This run would register {prospective_hash} and has not run. Set "
+        "REPLACE_HOLDOUT=True to discard the earlier one, or leave the selection where it was."
     )
+for backtest_hash in superseded_backtests:
+    print(f"REPLACING holdout backtest {backtest_hash}")
+    deleted = delete_backtest(CASE_DIR / "run_log" / "registry.db", backtest_hash)
+    for table, n in sorted(deleted.items()):
+        print(f"  deleted {n:>3} from {table}")
 
 # 保护检查已通过，因此本次运行将被登记；用于确定仓位规模的区间宽度必须与该预测集对应。
 if NEEDS_CALIBRATION:

@@ -200,15 +200,19 @@ PRODUCTION_SAFE_PARAMETERS: dict[str, object] = {
     # 它增加声明，而非减少工作，因此不能缩减运行；若哈希不是同一标签的当前规范身份，
     # register_causal_run 就会拒绝。
     "SUPERSEDES_CAUSAL": VALIDATED_BY_CONSUMER,
-    # 本次运行使其退役的候选集代次，以集合名称到被替代代次的映射表示。形式与上方两项相同，
-    # 允许的理由也相同：增加声明而非减少工作，因此不能缩减运行。
-    # `candidate_set_supersedes` 会扣下无法解析到最新代次的值，`CandidateSet.create` 则会拒绝
-    # 并非所需的哈希，并指出真正需要的哈希。缺少此项曾造成代价高昂的遗漏：替代关系检查要求读者
-    # 在启动前声明尚未声明的代次，而每份已运行的冻结 Notebook 都带有来源记录，
-    # 因此编辑源文件会返回 STALE，并需要完整重新生成。冻结十二个当前有效代次的五份
-    # `us_equities_panel` Notebook，测得总成本为 44.15 小时（ml4t/agent-workspace#1175）。
-    # 没有此项，启动时传参也无法避免这个代价：运行会走临时副本路径，读者看到的 Notebook
-    # 仍显示被此次运行替代的旧运行结果，这正是 `nb-run.sh` 中 `SUPERSEDES_POPULATION` 注释描述的问题。
+    # The candidate-set generations this run retires, as a mapping of set name to the
+    # generation it supersedes. Same shape as the two above and admitted for the same
+    # reason: it adds declarations rather than removing work, so it cannot reduce the run,
+    # and `candidate_set_supersedes` withholds anything that does not resolve to the tip
+    # while `CandidateSet.create` refuses a hash it did not require and names the one it
+    # did. Its absence was the expensive kind of omission. The supersedes gate tells a
+    # reader to declare an undeclared generation before launching, every freezing notebook
+    # that has already run is stamped, and a source edit therefore returns STALE and owes a
+    # full re-render - costed at 44.15 h across the five `us_equities_panel` notebooks that
+    # freeze the twelve live generations. Without this entry the
+    # launch-time route was not an escape from that: the run would take the scratch-copy
+    # path and the reader-facing notebook would still show the run this one replaced, which
+    # is the failure the `SUPERSEDES_POPULATION` comment in `nb-run.sh` describes.
     "SUPERSEDES_SETS": VALIDATED_BY_CONSUMER,
     # 替换窗口已有的留出集评估，而非再添加一个。它会删除行，因此需要说明为何应列在这里：
     # 它不能减少运行的计算，重新拟合、注册和每项检查仍会发生；删除的行也已经由 Notebook 确认为
@@ -1254,20 +1258,25 @@ def check_all(
     strict: bool = False,
     only: set[str] | None = None,
 ) -> CheckResult:
-    """返回对受版本控制的 Notebook 的检查结果。
+    """Return the gate's verdicts over the tracked notebooks.
 
-    ``stale``、``testmode``、``contradicted``、``hollow`` 和 ``outputs_changed`` 会导致失败。
-    ``alt_only``、``library_drift`` 和 ``undigested`` 则予以报告，确保豁免漂移绝不静默进行：
-    位于这些列表中的 Notebook 有内容不再与来源记录匹配，允许它的原因会被打印，而非靠假定。
+    ``stale``, ``testmode``, ``contradicted``, ``hollow`` and ``outputs_changed``
+    fail. ``alt_only``, ``library_drift`` and ``undigested`` are reported so that
+    forgiving a drift is never silent: a notebook in one of those lists has
+    something that no longer matches its stamp, and the reason it is allowed is
+    printed rather than assumed.
 
-    ``library_drift`` 目前有意不作为失败。根据 ml4t/agent-workspace#917 的测量，
-    将其判为失败会立即阻塞三个案例研究中至少五份 Notebook；
-    能看到它，与决定将其设为硬性失败，是两项不同决定。
+    ``library_drift`` is deliberately not a failure yet. On the measurement in
+    the change that added it, it would immediately block at least five notebooks
+    across three case studies, and turning it into a hard failure is a separate
+    decision from being able to see it at all.
 
-    ``only`` 将扫描限定到 ``.ipynb`` 或配对 ``.py`` 位于给定仓库相对路径集合中的 Notebook。
-    pre-commit 检查传入暂存文件，因此别人留在工作树中的未提交 Notebook 改动不再阻塞无关提交；
-    未暂存内容无法进入 main，所以缩小扫描范围不会放弃保护。
-    CI 调用时不传 ``only``，仍扫描整个目录树。
+    ``only`` restricts the scan to the notebooks whose ``.ipynb`` or paired ``.py``
+    is in that set of repo-relative paths. The pre-commit gate passes the staged
+    files, so a notebook someone else left dirty in the working tree no longer
+    blocks an unrelated commit; nothing unstaged can reach main, so the narrower
+    scan gives up no protection. CI calls it with no ``only`` and still scans the
+    whole tree.
     """
     stale: list[str] = []
     testmode: list[str] = []

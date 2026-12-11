@@ -38,17 +38,18 @@
 # %%
 """CME 期货：留出集预测。"""
 
-import sqlite3
-
 import polars as pl
 
 from case_studies.research import open_study
 from case_studies.research.holdout import build_holdout_training_spec
 from case_studies.research.models import reconstruct_locked_model_request
+from case_studies.utils.notebook_contracts import require_bool_parameter
 from case_studies.utils.registry import training_hash_from_spec
+from case_studies.utils.registry.maintenance import delete_prediction_generation
 from case_studies.utils.strategy_analysis import (
+    holdout_generations_to_retire,
+    registered_holdout_generations,
     resolve_solvent_carrier,
-    training_run_fitted_for_the_holdout,
 )
 from case_studies.utils.warning_policy import apply_notebook_warning_policy
 from utils.paths import get_case_study_dir
@@ -59,50 +60,23 @@ apply_notebook_warning_policy()
 CASE_STUDY_ID = "cme_futures"
 EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
-# 本次运行是否可以替代另一个配置的留出集版本。
-# 默认关闭：参见第 3 节。
+# 是否允许本次运行替代另一配置的留出期预测代，默认关闭，见第 3 节。
 #
-# 设置此标志，是因为留出集并非只能使用一次；这是明确的规则，不是疏忽。禁止查看留出集的规则所禁止的是据此**做选择**：此处评估的配置由验证回测 Sharpe 选出，没有任何留出集数值会反馈并影响该选择。该规则并未限制评估可以计算多少次；若结果有误，应删除并重跑，而不是因为已经看过就让错误结果继续留存。把这条规则理解为物理上的一次性限制，才会在留出窗口上加一道锁；现在要移除这层限制。此处的防护针对更具体、真实的问题：不能同时存在两个可读版本，以免下游必须在两者间选择，也不能让人挑选自己偏好的数值来引用。
+# 留出集规则禁止根据留出结果选择配置。此处配置按验证回测 Sharpe 选择，留出数字不反馈到选择。该规则不限制评估计算次数，错误结果应删除后重跑。此前把规则当作物理次数限制而增加的锁层正在移除。这里防止同时保留两代可读取结果，使下游无须二选一，也不能挑喜欢的数字引用。
+REPLACE_HOLDOUT = False
 
 # %%
 study = open_study(CASE_STUDY_ID, execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 CASE_DIR = get_case_study_dir(CASE_STUDY_ID)
 
 
-def _registered_holdout_generations(case_dir):
-    """列出注册表中的每个留出集预测，并标明其模型是否经过重拟合。
+def _delete_holdout_generation(case_dir, prediction_hash):
+    """删除一个留出预测集及其所有已登记依赖。
 
-    `refitted` 根据训练运行自身的交叉验证信息读取，而不是根据预测集的 split 字段读取：split 只说明预测落在哪个区间，在验证折上拟合的模型也可以发布留出窗口预测。下方的新版本会替代的正是这一缺陷，因此此处采用与正式系谱解析器相同的判断条件。
-    """
-    with sqlite3.connect(str(case_dir / "run_log" / "registry.db")) as conn:
-        rows = conn.execute(
-            """
-            SELECT p.prediction_hash, p.training_hash, p.checkpoint_kind, p.checkpoint_value,
-                   t.config_name, t.spec_json
-            FROM prediction_sets p
-            JOIN training_runs t ON t.training_hash = p.training_hash
-            WHERE p.split = 'holdout'
-            ORDER BY p.prediction_hash
-            """
-        ).fetchall()
-    return [
-        {
-            "prediction_hash": prediction_hash,
-            "training_hash": training_hash,
-            # 检查点属于配置本身，而非附属细节：一次训练运行会为每个已声明检查点发布一个预测集；若将选择从一个检查点改到另一个，就等于在同一窗口上评估了不同配置。仅以训练哈希标识身份会把两者视为同一代，并允许它们同时存在。
-            "checkpoint": (checkpoint_kind, checkpoint_value),
-            "config_name": config_name,
-            "refitted": training_run_fitted_for_the_holdout(training_spec_json),
-        }
-        for (
-            prediction_hash,
-            training_hash,
-            checkpoint_kind,
-            checkpoint_value,
-            config_name,
-            training_spec_json,
-        ) in rows
-    ]
+    删除实际记录，防止旧评估仍可被引用。级联逻辑在 `case_studies/utils/registry/maintenance.py`，根据数据库模式发现子表，删除该代所有回测及引用它们的记录。"""
+    deleted = delete_prediction_generation(case_dir / "run_log" / "registry.db", prediction_hash)
+    for table, n in sorted(deleted.items()):
+        print(f"  deleted {n:>3} from {table}")
 
 
 # %% [markdown]
@@ -176,8 +150,6 @@ print(f"Validation folds: {len(validation_folds)}, latest evaluation end {latest
 print(f"Holdout training ends {fold['train_end']}, holdout opens {fold['val_start']}")
 
 # %% [markdown]
-# <a id="3-fit-and-register-the-predictions"></a>
-#
 # ## 3. 拟合并登记预测
 #
 # `reconstruct_locked_model_request` 根据上述规格构造请求。它的名称来自本案例研究已不再使用的留出锁定流程；该函数接收的是训练规格和检查点，而不是锁。此处使用它，是因为只有这个调用会拒绝与传入规格不完全相同的请求——在开始拟合前，它会检查训练身份、检查点计划、特征系谱和运行时参数。
@@ -188,17 +160,49 @@ print(f"Holdout training ends {fold['train_end']}, holdout opens {fold['val_star
 #
 # 因此，下方检查针对的是所选配置，而不是笔记本本身，并且只有两种结果。若所选配置未变，这就是幂等重放：推导具有确定性，训练身份也覆盖了它，因此会得到相同身份，并从注册表读取已有拟合。若所选配置发生变化，检查就会拒绝请求、列出两个配置并停止。
 #
-# 它会拒绝请求，而不提供替换开关，因为替换并不能真正撤销旧评估。删除较早版本的行，并不能撤销已经查看过其结果这一事实：产生新配置的选择可能受旧留出数值影响，删除行无法消除这种影响。若这里提供开关，就会允许本案例研究再次查看该窗口，却让注册表只显示一次评估；这会直接使样本外声明变为虚假，而不只是证据较弱。
+# `REPLACE_HOLDOUT` 显式允许替换：删除被替代代的记录，使注册表只保留一份留出重拟合，下游无需在两代中选择。旧结果与新结果并存会允许择优引用。
 
 # %%
 holdout_training_hash = training_hash_from_spec(holdout_spec)
 this_generation = (holdout_training_hash, (CHECKPOINT_KIND, CHECKPOINT_VALUE))
-superseded = [
-    row
-    for row in _registered_holdout_generations(CASE_DIR)
-    if row["refitted"] and (row["training_hash"], row["checkpoint"]) != this_generation
-]
-if superseded:
+retire = holdout_generations_to_retire(CASE_DIR, this_generation=this_generation)
+# 没有 CV 切分记录的训练行无法判断是否真正重拟合，因此中止运行，避免自动删除尚未证实错误的结果。
+if retire.unattributable:
+    raise RuntimeError(
+        "the holdout window carries prediction sets whose training runs record no CV split, "
+        "so whether they were refitted for the holdout cannot be established: "
+        + ", ".join(
+            f"{row['prediction_hash']} (training {row['training_hash']})"
+            for row in retire.unattributable
+        )
+        + ". Establish what produced them before registering another evaluation on the same "
+        "window; this notebook will not delete a row it cannot show is not a holdout result."
+    )
+# 训练行声明非留出 CV 时，不能报告为留出重拟合，也不能无人核查就删除。`generate_holdout` 可能在留出折重拟合后仍以验证训练身份登记，因此既可能是验证模型直接预测，也可能是真实重拟合记错身份。此前 `row["refitted"]` 筛选会让这些行完全绕过检查。
+require_bool_parameter("REPLACE_HOLDOUT", REPLACE_HOLDOUT)
+if retire.not_out_of_sample and not REPLACE_HOLDOUT:
+    raise RuntimeError(
+        "the holdout window carries prediction sets whose training runs declare a CV split "
+        "other than the holdout: "
+        + ", ".join(
+            f"{row['prediction_hash']} ({row['config_name']}, training {row['training_hash']})"
+            for row in retire.not_out_of_sample
+        )
+        + ". Each is either a validation-fitted model published over the window, which is "
+        "not an out-of-sample result, or a refit registered under its validation training "
+        "identity, which `20_strategy_synthesis/holdout.py::generate_holdout` produces - and "
+        "the registry cannot tell those apart. Establish which, then set REPLACE_HOLDOUT="
+        "True to remove it, or leave it and resolve the identity instead."
+    )
+for row in retire.not_out_of_sample:
+    print(
+        f"REMOVING {row['prediction_hash']} ({row['config_name']}, training "
+        f"{row['training_hash']}): its training run declares a non-holdout CV, so it is not "
+        "reportable as a holdout evaluation under the identity it carries"
+    )
+    _delete_holdout_generation(CASE_DIR, row["prediction_hash"])
+superseded = list(retire.superseded)
+if superseded and not REPLACE_HOLDOUT:
     raise RuntimeError(
         "the holdout window already carries a refit of a different configuration: "
         + ", ".join(
@@ -207,13 +211,12 @@ if superseded:
         )
         + f". This run would evaluate {carrier['config_name']} (training "
         f"{holdout_training_hash}, checkpoint {CHECKPOINT_KIND}={CHECKPOINT_VALUE}) on the "
-        "same window, which would be a second configuration measured on a period this case "
-        "study reports as unseen. This notebook has no way past that: deleting the earlier "
-        "generation would not undo having observed it, and the selection bias it introduces "
-        "is not removed by removing the rows. Either leave the selection where it was, or "
-        "retire the earlier evaluation through the registry's own lifecycle, which records "
-        "that a second look was taken."
+        "same window. Set REPLACE_HOLDOUT=True to discard the earlier generation, or leave "
+        "the selection where it was."
     )
+for row in superseded:
+    print(f"REPLACING holdout generation {row['prediction_hash']} ({row['config_name']})")
+    _delete_holdout_generation(CASE_DIR, row["prediction_hash"])
 
 # %% tags=["results"]
 request = reconstruct_locked_model_request(
@@ -251,10 +254,10 @@ print(
 )
 
 # %% [markdown]
-# 注册表现在为本案例研究保存了多个留出集预测集，其中只有一个是用窗口开始前的数据拟合的。另一个是本笔记本要替代的缺陷版本：它带有验证训练身份，这正是发现问题的方式。两个版本都会列出，不会静默偏好其中一个，因为注册表不可变，读者之后查看时也会看到两者。
+# 列出案例注册表中的全部留出预测集，以及模型是否用留出窗口之前的数据重新拟合。上面的检查确保只剩本次重拟合：其他行要么中止运行，要么在 `REPLACE_HOLDOUT` 下于拟合前删除。
 
 # %% tags=["results"]
-for row in _registered_holdout_generations(CASE_DIR):
+for row in registered_holdout_generations(CASE_DIR):
     note = (
         "refitted for the holdout" if row["refitted"] else "VALIDATION-FITTED - not out of sample"
     )

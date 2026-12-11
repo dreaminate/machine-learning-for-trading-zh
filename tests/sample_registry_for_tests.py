@@ -188,8 +188,11 @@ def sample_registry(cs_id: str, intermediates_dir: Path = DEFAULT_INTERMEDIATES_
     dst_dir.mkdir(parents=True, exist_ok=True)
     dst_db = dst_dir / "registry.db"
 
-    # 先读取那些指向 fixture 所含产物的行，避免后续重写时将其丢弃。下方有意不删除 `run_log/predictions/`：
-    # 生成流程会写入这些产物，其他流程不会写入；因此仅从生产 registry 重建时，会让它们变成无法定位的产物，因为每个读取方都会通过 registry 中的 hash 查找预测（ml4t/agent-workspace#1081）。
+    # The rows that name an artifact this fixture ships, read before the rewrite that
+    # would drop them. `run_log/predictions/` is deliberately not removed below - a
+    # generation writes those artifacts and nothing else does - so rebuilding the
+    # registry from production alone leaves each of them addressable by nothing: every
+    # reader resolves a prediction by hash out of the registry.
     backed = capture_backed_prediction_rows(dst_db, intermediates_dir / cs_id)
 
     # 删除旧数据库并重新开始。产物目录也一并删除：这些目录以 backtest_hash 为键；否则重采样若改变了 hash，上一代目录就会和新目录并存。

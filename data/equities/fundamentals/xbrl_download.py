@@ -14,11 +14,13 @@ Frames 返回的每项财务事实，取自报告该时期的*最新*申报文�
 利润表来自最多晚一年提交的比较数据。因此，该行必须以最后一项财务事实的申报日期标记，
 即其中所有内容均已公开的日期。若使用更早的申报日期，就会把重述后的数值放在较早日期下，造成前视偏差。
 
+只保留含财务报表的 10-K、10-Q、20-F、40-F、过渡报告、8-K 及各自修订版。委托书的薪酬与业绩表也可能标记 NetIncomeLoss，且被 Frames 当作最新值返回；SEC 使用者曾测得它与 10-K 相差 1000 倍。被剔除的事实设为空，整行日期按其余事实确定。
+
 `$ML4T_DATA_PATH/equities/fundamentals/xbrl/` 下的输出布局：
 
     fundamentals.parquet                 连接后的面板，包含全部请求的
                                          概念 × CIK × 季度
-    filing_dates/CIK{cik}.parquet        各 CIK 的 accession → filing_date
+    filing_dates/CIK{cik}.parquet        各 CIK 的 accession → filing_date、form
                                          缓存，避免重新运行时再次
                                          请求 Submissions API
 
@@ -120,6 +122,13 @@ DEFAULT_DURATION_CONCEPTS: list[str] = [
 ]
 
 DEFAULT_CONCEPTS: list[str] = DEFAULT_INSTANT_CONCEPTS + DEFAULT_DURATION_CONCEPTS
+
+# 仅接受包含财务报表的申报类型。8-K 可承载因业务分部变更等原因重编的报表；2026-12-08 检查默认 2022—2024 面板中的八项 8-K 数据，均与 10-K 相同。委托书和注册声明等其他 XBRL 来源被剔除。
+_STATEMENT_FORMS = ["10-K", "10-Q", "10-KT", "10-QT", "20-F", "40-F", "8-K"]
+STATEMENT_FORMS: frozenset[str] = frozenset(_STATEMENT_FORMS + [f"{f}/A" for f in _STATEMENT_FORMS])
+
+# 记录每项财务事实来源 accession 的列后缀。
+ACCN_SUFFIX = "__accn"
 DEFAULT_YEARS: list[int] = [2022, 2023, 2024]
 
 
@@ -159,61 +168,89 @@ def _get_json(url: str) -> dict | None:
         return None
 
 
-def _fetch_filing_dates(cik: int) -> dict[str, str]:
-    """通过 Submissions API 获取一个 CIK 的 accession → filing_date 映射。
+def _fetch_filings(cik: int) -> pl.DataFrame:
+    """通过 Submissions API 获取一个 CIK 的 accession、filing_date 和 form。
 
-    API 将申报机构的历史拆分存放：最新申报位于 `filings.recent`，
-    更早记录则分页保存在 `filings.files` 列出的附加文档中。
-    大盘公司的申报历史在几年内就会超出 `recent` 的容量，因此只读取它会导致更早的申报编号无法解析；
-    下游表现为 `announcement_date` 为空，按时点查询时无提示地丢弃该行。
-    2026-10-12 对默认 20 个 CIK、2022-2024 年范围的实测显示：
-    网格所需的 312 个申报编号中，有 53 个位于 `recent` 之外；
-    读取分页文档后，全部 312 个均可解析。
-    """
+    最新申报位于 `filings.recent`，更早记录分布在 `filings.files` 指向的分页文件。大型公司几年就会超出 recent 范围，只读它会让旧 accession 无法解析，announcement_date 为空，as-of 查询随之遗漏该行。2026-10-12 对默认 20 个 CIK、2022—2024 网格测量，312 个 accession 中 53 个不在 recent 中，读分页后全部可解析。"""
     data = _get_json(SUBMISSIONS_URL.format(cik_padded=str(cik).zfill(10)))
     if data is None:
-        return {}
+        return _filings_frame([], [], [])
 
     filings = data.get("filings", {})
-    mapping: dict[str, str] = {}
-
-    recent = filings.get("recent", {})
-    mapping.update(
-        zip(recent.get("accessionNumber", []), recent.get("filingDate", []), strict=False)
-    )
-
+    blocks = [filings.get("recent", {})]
     for page in filings.get("files", []):
         name = page.get("name")
         if not name:
             continue
         time.sleep(RATE_LIMIT_S)
         older = _get_json(f"{SUBMISSIONS_BASE_URL}{name}")
-        if older is None:
-            continue
-        mapping.update(
-            zip(older.get("accessionNumber", []), older.get("filingDate", []), strict=False)
-        )
+        if older is not None:
+            blocks.append(older)
 
-    return mapping
+    accessions, dates, forms = [], [], []
+    for block in blocks:
+        n = len(block.get("accessionNumber", []))
+        accessions += block.get("accessionNumber", [])
+        dates += block.get("filingDate", [None] * n)
+        forms += block.get("form", [None] * n)
+    return _filings_frame(accessions, dates, forms).unique("accession", keep="first")
 
 
-def _load_cached_filing_dates(cache_dir: Path, cik: int) -> dict[str, str] | None:
+def _filings_frame(accessions: list, dates: list, forms: list) -> pl.DataFrame:
+    return pl.DataFrame(
+        {"accession": accessions, "filing_date": dates, "form": forms},
+        schema={"accession": pl.String, "filing_date": pl.String, "form": pl.String},
+    )
+
+
+def _load_cached_filings(cache_dir: Path, cik: int) -> pl.DataFrame | None:
+    """读取申报缓存；不存在或旧版本尚未记录 form 时返回 None。"""
     path = cache_dir / f"CIK{cik}.parquet"
     if not path.exists():
         return None
     df = pl.read_parquet(path)
-    return dict(zip(df["accession"].to_list(), df["filing_date"].to_list(), strict=True))
+    if "form" not in df.columns:
+        return None
+    return df.select("accession", "filing_date", "form")
 
 
-def _save_cached_filing_dates(cache_dir: Path, cik: int, mapping: dict[str, str]) -> None:
+def _save_cached_filings(cache_dir: Path, cik: int, filings: pl.DataFrame) -> None:
     cache_dir.mkdir(parents=True, exist_ok=True)
-    path = cache_dir / f"CIK{cik}.parquet"
-    pl.DataFrame(
-        {
-            "accession": list(mapping.keys()),
-            "filing_date": list(mapping.values()),
-        }
-    ).write_parquet(path)
+    filings.write_parquet(cache_dir / f"CIK{cik}.parquet")
+
+
+def _load_filings(
+    needed: dict[int, set[str]], cache_dir: Path, force_refresh: bool = False
+) -> pl.DataFrame:
+    """加载 `needed` 中每个 CIK 的申报编号、日期和类型。
+
+    `needed` 将 CIK 映射到面板事实的来源 accession 集。缓存缺少所需申报时重新获取，避免申报类型未知。"""
+    frames = []
+    print(f"  Filings for {len(needed)} CIK(s):")
+    for i, (cik, accessions) in enumerate(sorted(needed.items()), 1):
+        cached = _load_cached_filings(cache_dir, cik)
+        if not force_refresh and cached is not None and accessions <= set(cached["accession"]):
+            print(f"    [{i}/{len(needed)}] CIK {cik}: cached ({cached.height} filings)")
+            frames.append(cached)
+            continue
+
+        fetched = _fetch_filings(cik)
+        time.sleep(RATE_LIMIT_S)
+        print(f"    [{i}/{len(needed)}] CIK {cik}: fetched ({fetched.height} filings)")
+        # 抓取失败或只得到部分记录时，应保留缓存中已有的信息。
+        merged = (
+            fetched
+            if cached is None
+            else pl.concat([fetched, cached]).unique("accession", keep="first")
+        )
+        if fetched.height:
+            _save_cached_filings(cache_dir, cik, merged)
+        if merged.height:
+            frames.append(merged)
+
+    if not frames:
+        return _filings_frame([], [], [])
+    return pl.concat(frames).unique("accession", keep="first")
 
 
 def _build_fundamentals(
@@ -223,14 +260,9 @@ def _build_fundamentals(
     years: list[int],
     verbose: bool = False,
 ) -> pl.DataFrame:
-    """获取全部请求的概念/季度组合，并筛选目标 CIK。
+    """获取请求的概念和季度，并筛选目标 CIK。
 
-    每个 (cik, period_end) 对应一条记录，包含该期间报告的所有概念，
-    以及这些财务事实来源文件的申报编号集合。Frames API 返回的每项财务事实，
-    都取自报告该期间的*最新*申报文件，因此同一季度的内容经常来自多个文件：
-    资产负债表来自按时提交的原始申报，利润表来自后来提交的比较数据。
-    保留完整编号集合，才能让 `_add_filing_dates` 以其中最晚日期标记该行。
-    """
+    每个 (cik, period_end) 一行，各概念通过 `<concept>__accn` 保存来源。Frames 返回报告该期间的最新值，因此资产负债表可能来自最初申报，利润表来自后续比较申报。`_drop_non_statement_facts` 根据来源表型筛选，`_add_filing_dates` 以保留事实的最晚申报日期标记整行。"""
     # (cik, period_end) → 记录字典，为每个 (cik, quarter) 累积概念
     records: dict[tuple[int, str], dict] = {}
 
@@ -258,12 +290,10 @@ def _build_fundamentals(
                         "cik": cik,
                         "entity_name": r.get("entityName"),
                         "period_end": r.get("end"),
-                        "accessions": set(),
                     },
                 )
-                if r.get("accn"):
-                    rec["accessions"].add(r["accn"])
                 rec[concept.lower()] = r.get("val")
+                rec[concept.lower() + ACCN_SUFFIX] = r.get("accn")
                 items += 1
 
         duration_period = f"CY{year}Q{quarter}"
@@ -283,12 +313,10 @@ def _build_fundamentals(
                         "cik": cik,
                         "entity_name": r.get("entityName"),
                         "period_end": r.get("end"),
-                        "accessions": set(),
                     },
                 )
-                if r.get("accn"):
-                    rec["accessions"].add(r["accn"])
                 rec[concept.lower()] = r.get("val")
+                rec[concept.lower() + ACCN_SUFFIX] = r.get("accn")
                 items += 1
 
         print(f" ({items} items)")
@@ -296,49 +324,84 @@ def _build_fundamentals(
     if not records:
         return pl.DataFrame()
 
-    rows = [{**rec, "accessions": sorted(rec["accessions"])} for rec in records.values()]
-    return pl.DataFrame(rows)
+    return pl.DataFrame(list(records.values()), infer_schema_length=None)
 
 
-def _add_filing_dates(
-    df: pl.DataFrame,
-    cache_dir: Path,
-    force_refresh: bool = False,
-) -> pl.DataFrame:
+def _needed_accessions(df: pl.DataFrame) -> dict[int, set[str]]:
+    """将 CIK 映射到面板财务事实的来源 accession 集。"""
+    accn_cols = [c for c in df.columns if c.endswith(ACCN_SUFFIX)]
+    pairs = (
+        df.select("cik", pl.concat_list(accn_cols).alias("accn"))
+        .explode("accn")
+        .drop_nulls()
+        .unique()
+    )
+    needed: dict[int, set[str]] = {}
+    for cik, accn in pairs.iter_rows():
+        needed.setdefault(cik, set()).add(accn)
+    return needed
+
+
+def _drop_non_statement_facts(
+    df: pl.DataFrame, filings: pl.DataFrame
+) -> tuple[pl.DataFrame, int, int]:
+    """将无法确认来自财务报表申报的事实设为空。
+
+    返回面板、因非报表类型被删的事实数，以及因 Submissions 无该申报、类型未知而被删的事实数。未知类型也排除，因为缓存更新后出现的委托书同样表现为未知。用保留事实的有序 `accessions` 代替逐概念来源列，再由 `_add_filing_dates` 确定行日期；没有任何事实的行删除。"""
+    accn_cols = [c for c in df.columns if c.endswith(ACCN_SUFFIX)]
+    concepts = [c.removesuffix(ACCN_SUFFIX) for c in accn_cols]
+    forms = dict(zip(filings["accession"], filings["form"], strict=True))
+
+    def form(accn_col: str) -> pl.Expr:
+        return pl.col(accn_col).replace_strict(forms, default=None, return_dtype=pl.String)
+
+    def from_statement(accn_col: str) -> pl.Expr:
+        return form(accn_col).is_in(sorted(STATEMENT_FORMS)).fill_null(False)
+
+    def count(condition) -> int:
+        total = df.select(
+            pl.sum_horizontal(
+                [
+                    (pl.col(c).is_not_null() & condition(a)).cast(pl.Int64)
+                    for c, a in zip(concepts, accn_cols, strict=True)
+                ]
+            ).sum()
+        ).item()
+        return int(total or 0)
+
+    unknown = count(lambda a: form(a).is_null())
+    no_statements = count(lambda a: form(a).is_not_null() & ~from_statement(a))
+
+    kept = df.with_columns(
+        pl.when(from_statement(a)).then(pl.col(c)).otherwise(None).alias(c)
+        for c, a in zip(concepts, accn_cols, strict=True)
+    )
+    kept = kept.with_columns(
+        pl.concat_list(
+            pl.when(pl.col(c).is_not_null()).then(pl.col(a))
+            for c, a in zip(concepts, accn_cols, strict=True)
+        )
+        .list.drop_nulls()
+        .list.unique()
+        .list.sort()
+        .alias("accessions")
+    )
+    kept = kept.filter(pl.col("accessions").list.len() > 0).drop(accn_cols)
+    return kept, no_statements, unknown
+
+
+def _add_filing_dates(df: pl.DataFrame, filings: pl.DataFrame) -> pl.DataFrame:
     """将公告日期连接到基本面面板。"""
     if df.is_empty():
         return df
 
-    ciks = df.select("cik").unique().to_series().to_list()
-    mapping: dict[str, str] = {}
-
-    print(f"  Filing dates for {len(ciks)} CIK(s):")
-    for i, cik in enumerate(ciks, 1):
-        cached = None if force_refresh else _load_cached_filing_dates(cache_dir, cik)
-        if cached is not None:
-            print(f"    [{i}/{len(ciks)}] CIK {cik}: cached ({len(cached)} filings)")
-            mapping.update(cached)
-            continue
-
-        dates = _fetch_filing_dates(cik)
-        time.sleep(RATE_LIMIT_S)
-        print(f"    [{i}/{len(ciks)}] CIK {cik}: fetched ({len(dates)} filings)")
-        if dates:
-            _save_cached_filing_dates(cache_dir, cik, dates)
-            mapping.update(dates)
-
-    if not mapping:
+    if filings.is_empty():
         return df.with_columns(
             pl.col("accessions").list.first().alias("accession"),
             pl.lit(None, dtype=pl.String).alias("filing_date"),
         ).drop("accessions")
 
-    map_df = pl.DataFrame(
-        {
-            "accession": list(mapping.keys()),
-            "filing_date": list(mapping.values()),
-        }
-    )
+    map_df = filings.select("accession", "filing_date")
 
     # 一行的可知时间是其中最后一项财务事实公开的日期。
     # 若用更早日期标记，就会在数值申报之前将其视为已公开：
@@ -525,8 +588,17 @@ def main() -> int:
         return 1
 
     print()
-    print("Joining filing dates…")
-    with_dates = _add_filing_dates(raw, cache_dir, force_refresh=args.force_filing_dates)
+    print("Reading filings…")
+    filings = _load_filings(
+        _needed_accessions(raw), cache_dir, force_refresh=args.force_filing_dates
+    )
+    statements, no_statements, unknown = _drop_non_statement_facts(raw, filings)
+    print(f"  Dropped {no_statements:,} fact(s) filed outside a financial statement")
+    print(f"  Dropped {unknown:,} fact(s) whose filing Submissions does not list")
+    if statements.is_empty():
+        print("No fact came from a financial statement — nothing to write.")
+        return 1
+    with_dates = _add_filing_dates(statements, filings)
 
     panel = _finalize(with_dates, DEFAULT_CIK_TO_TICKER)
 

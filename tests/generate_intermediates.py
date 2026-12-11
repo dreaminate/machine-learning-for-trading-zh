@@ -243,11 +243,11 @@ def main():
     output_dir = args.output.expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
 
-# 将配置（setup.yaml、标签配置、模型预设）写入输出目录，使 ML4T_OUTPUT_DIR 设置后笔记本能找到已调整的配置。
-# 范围限定为本次请求的案例研究，见 seed_configs。
+    # 将配置（setup.yaml、标签配置、模型预设）写入输出目录，使 ML4T_OUTPUT_DIR 设置后笔记本能找到已调整的配置。
+    # 范围限定为本次请求的案例研究，见 seed_configs。
     seed_configs(output_dir, case_studies)
 
-# 设置 ML4T_OUTPUT_DIR，使流水线的所有写入都进入输出目录
+    # 设置 ML4T_OUTPUT_DIR，使流水线的所有写入都进入输出目录
     os.environ["ML4T_OUTPUT_DIR"] = str(output_dir)
     os.environ["MPLBACKEND"] = "Agg"
     os.environ["PLOTLY_RENDERER"] = "json"
@@ -255,7 +255,7 @@ def main():
     results = {}
     total_start = time.time()
 
-# 记录 fixture 已包含的样本总体，使摘要能列出本次新增的总体，而不是所有已有总体。
+    # 记录 fixture 已包含的样本总体，使摘要能列出本次新增的总体，而不是所有已有总体。
     populations_before = {
         cs: {
             population["population_hash"]
@@ -267,7 +267,7 @@ def main():
     for cs in case_studies:
         cs_dir = REPO_ROOT / "case_studies" / cs
         if not cs_dir.exists():
-# resolve_case_studies 已确认名称有效，因此这里是目录缺失而非名称拼错：该案例不会生成任何内容，运行也就没有完成请求的任务。
+            # resolve_case_studies 已确认名称有效，因此这里是目录缺失而非名称拼错：该案例不会生成任何内容，运行也就没有完成请求的任务。
             print(f"\nINCOMPLETE {cs}: directory not found")
             results[cs] = INCOMPLETE
             continue
@@ -292,9 +292,12 @@ def main():
                 results[f"{cs}::{stage}"] = NOT_RUN
                 continue
 
-# 这是 fixture 自身产物确定无误、尚未向其注册任何内容的最后时点。阶段 01-05 刚刚重写了 `features/` 和 `labels/`，
-# 因此 registry 中固定到旧版本的训练运行描述的是 fixture 已不再包含的样本总体；vintage guard 会拒绝即将运行的阶段加入该总体。
-# 2026-09-07，正是这一检查阻止了 sp500_options 和 us_equities_panel 的 `06_linear` 阶段（ml4t/agent-workspace#1082）。
+            # The last moment at which the fixture's own artifacts are final and nothing
+            # has been registered against them yet. Stages 01-05 have just rewritten
+            # `features/` and `labels/`, so any training run in the registry pinning an
+            # older vintage describes a population this fixture no longer holds - and the
+            # vintage guard refuses to let the stage about to run join it, which is what
+            # stopped `06_linear` for sp500_options and us_equities_panel on 2026-09-07.
             if not pruned and registers_training_runs(notebook):
                 pruned = True
                 summary = prune_stale_training_runs(output_dir / cs)
@@ -312,17 +315,23 @@ def main():
                         f"no longer ships (e.g. {example['training_hash'][:12]} pinned {pins})"
                     )
                     print(f"    rows removed: {rows}")
+                if summary.get("run_dirs_removed"):
+                    dirs = ", ".join(
+                        f"{subdir} {count}"
+                        for subdir, count in sorted(summary["run_dirs_removed"].items())
+                    )
+                    print(f"  removed run_log directories no registry row names: {dirs}")
 
             rel_path = notebook.relative_to(REPO_ROOT).with_suffix("")
             overrides = get_overrides(str(rel_path))
 
-# 除非操作员要求运行完整流水线，否则按 overrides 决定是否跳过。计时 CI 任务和本生成器都会读取 overrides.yaml 中的 `skip`，
-# 但两者对它的处理不同：CI 任务要守住时间预算，生成器则负责产出该任务要使用的文件。
+            # 除非操作员要求运行完整流水线，否则按 overrides 决定是否跳过。计时 CI 任务和本生成器都会读取 overrides.yaml 中的 `skip`，
+            # 但两者对它的处理不同：CI 任务要守住时间预算，生成器则负责产出该任务要使用的文件。
             if overrides.get("skip") and not args.ignore_skips:
                 reason = overrides.get("skip_reason", "marked skip")
                 stage_num = int(stage[:2])
-# 若流水线阶段（01-05）未运行，该案例后续所有阶段都会缺失，fixture 只能保留上次运行的内容。这属于生成不完整，而非正常跳过，
-# 退出码必须体现这一点。
+                # 若流水线阶段（01-05）未运行，该案例后续所有阶段都会缺失，fixture 只能保留上次运行的内容。这属于生成不完整，而非正常跳过，
+                # 退出码必须体现这一点。
                 if stage_num <= 5:
                     print(f"  {stage}: INCOMPLETE, skipped by overrides ({reason})")
                     print("    Nothing downstream of it is regenerated; the fixture keeps")
@@ -337,9 +346,9 @@ def main():
 
             timeout = overrides.get("timeout", 300)
 
-# 对入口声明的每个调用都生成，而不只生成第一个。若 CI 对每个标签分别运行一次笔记本，fixture 也必须为每个标签生成数据；
-# 否则 fixture 只包含一个标签的行，而消费它的任务会检查五个标签，另外四个因数据缺失而失败，问题出在 fixture 而不是笔记本。
-# 每个调用都会单独列在摘要中，因此五项只生成四项时可以指出缺少哪一项。
+            # 对入口声明的每个调用都生成，而不只生成第一个。若 CI 对每个标签分别运行一次笔记本，fixture 也必须为每个标签生成数据；
+            # 否则 fixture 只包含一个标签的行，而消费它的任务会检查五个标签，另外四个因数据缺失而失败，问题出在 fixture 而不是笔记本。
+            # 每个调用都会单独列在摘要中，因此五项只生成四项时可以指出缺少哪一项。
             for run in invocations_for(overrides, key=str(rel_path)):
                 named = stage if run.id is None else f"{stage}[{run.id}]"
                 print(f"  {named}: running...", end="", flush=True)
@@ -366,10 +375,15 @@ def main():
 
     total_elapsed = time.time() - total_start
 
-# 如果样本总体成员没有回测，`14_backtest` 会读到空排名；公开 #849 之前则会抛出 `ZeroDivisionError`。模型阶段会声明总体，回测阶段从 14 开始，
-# 因此 `--through-stage 8` 无法避免生成这种状态；生成器至少可以如实报告，而不是等 fixture 提交 15 分钟后由下一次 CI 运行发现
-# （ml4t/agent-workspace#1086）。
-# 只报告本次新增的总体。已提交的九个 fixture 中有八个本来就包含这种总体；每次运行都列出全部旧总体只会增加噪声。test-data 的 4db8572f 提交正是由本次创建新总体触发。
+    # A population whose members carry no backtest is what `14_backtest` reads as an
+    # empty ranking, and before public #849 what it read as `ZeroDivisionError`. The
+    # model stages declare the population and the backtest stages are numbers 14 and up,
+    # so `--through-stage 8` cannot avoid leaving one; what it can do is say so, rather
+    # than let the next CI run be the thing that reports it fifteen minutes after the
+    # fixture was committed.
+    # Only the ones this run added. Eight of the nine committed fixtures already ship a
+    # population in that state, so listing all of them on every run would be noise; a
+    # run creating one is the event that landed test-data 4db8572f.
     unbacked = {}
     for cs in case_studies:
         added = [
@@ -394,7 +408,7 @@ def main():
                     f"({population['members']} member(s), 0 backtested)"
                 )
 
-# 摘要
+    # 摘要
     print(f"\n{'=' * 60}")
     print(f"Summary ({total_elapsed:.0f}s total)")
     print(f"{'=' * 60}")
@@ -414,9 +428,9 @@ def main():
                 if v == state:
                     print(f"  - {k}")
 
-# 显示输出大小及本次运行造成的变化。fixture 存在 Git 中，未精简的生产数据可能悄悄进入其中：重新生成 cme_futures 的阶段 03 时，
-# 一个 86,110 行、8 个产品、19.5 MB 的特征产物被替换为 310,947 行、30 个产品、75.9 MB 的文件，且内容摘要与生产文件完全相同，
-# 运行过程却没有任何提示。是否接受这种增长是一个需要作出的决定；只有运行报告了变化，才能作出判断。
+    # 显示输出大小及本次运行造成的变化。fixture 存在 Git 中，未精简的生产数据可能悄悄进入其中：重新生成 cme_futures 的阶段 03 时，
+    # 一个 86,110 行、8 个产品、19.5 MB 的特征产物被替换为 310,947 行、30 个产品、75.9 MB 的文件，且内容摘要与生产文件完全相同，
+    # 运行过程却没有任何提示。是否接受这种增长是一个需要作出的决定；只有运行报告了变化，才能作出判断。
     metadata_path = output_dir / "_metadata.json"
     previous = {}
     if metadata_path.is_file():
@@ -443,7 +457,7 @@ def main():
             factor = f", {size / before:.1f}x" if before else ""
             print(f"  {cs}: {before:.1f} -> {size:.1f} MB ({change:+.1f} MB{factor})")
 
-# 写入用于过期状态跟踪的元数据
+    # 写入用于过期状态跟踪的元数据
     metadata = {
         "generated_at": datetime.now(UTC).isoformat(),
         "through_stage": args.through_stage,
@@ -461,8 +475,8 @@ def main():
         json.dump(metadata, f, indent=2)
     print(f"Metadata: {metadata_path}")
 
-# 阶段失败或跳过时会保留上次运行的文件；若此时退出码为 0，就会在 fixture 仍包含过期产物的情况下报告成功。
-# sp500_options 的时间特征产物因此缺少 `fold` 列：阶段超时后，外层脚本在 `set -e` 模式下执行，却没有发现失败。
+    # 阶段失败或跳过时会保留上次运行的文件；若此时退出码为 0，就会在 fixture 仍包含过期产物的情况下报告成功。
+    # sp500_options 的时间特征产物因此缺少 `fold` 列：阶段超时后，外层脚本在 `set -e` 模式下执行，却没有发现失败。
     return exit_code(results)
 
 

@@ -3,6 +3,7 @@
 
     uv run python data/futures/market/databento_individual.py --estimate
     uv run python data/futures/market/databento_individual.py --product ES
+    uv run python data/futures/market/databento_individual.py --definitions
 
 `download.py` fetches *continuous* contracts (`ES.v.0` and friends): one
 synthetic series per tenor, already rolled. The roll itself cannot be taught
@@ -22,6 +23,9 @@ which is where `data/futures/loader.py` looks.
 Cost: the default ES and CL windows are a few dollars at daily resolution.
 Nothing downloads before the estimate is shown and acknowledged; `--estimate`
 prints the estimate and stops.
+
+
+--definitions 下载代码、到期日、乘数、最小变动及单位，每个单腿合约一行，写入 futures/market/contract_definitions.parquet。Databento 每交易日发布定义，年度快照可覆盖像 ES 和 CL 这类提前一年以上挂牌的合约。ESH6 可表示 2016 或 2026 年 3 月，故以代码和到期日期共同标识。定义下载费用约几美分，先显示估价并确认，--estimate 只估价。
 """
 
 from __future__ import annotations
@@ -30,11 +34,13 @@ import argparse
 import os
 import sys
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 import polars as pl
 import yaml
+from ml4t.data.futures.config import DefinitionsConfig
 
 from utils.downloading import (
     databento_acknowledge,
@@ -100,6 +106,31 @@ def output_path(data_dir: Path, config: IndividualConfig, product: str) -> Path:
     return data_dir / config.output_dir / product / "data.parquet"
 
 
+def definitions_path(data_dir: Path) -> Path:
+    """`06_futures_continuous` 读取合约定义的路径。"""
+    return data_dir / "futures" / "market" / "contract_definitions.parquet"
+
+
+def snapshot_dates(config: IndividualConfig) -> list[str]:
+    """从配置窗口起点开始，每年取得一个定义快照。
+
+    使用 ml4t-data 的年内计划日期，缺少计划时取当年第一周。首个快照必须覆盖窗口起点：计划日不晚于起点则使用它，否则从起点请求，除非计划日就在之后一周内。"""
+    schedule = {int(d[:4]): d for d in DefinitionsConfig().snapshot_dates}
+
+    def yearly(year: int) -> str:
+        return schedule.get(year, f"{year}-01-01")
+
+    start_year, end_year = int(config.start[:4]), int(config.end[:4])
+    first = yearly(start_year)
+    if first <= config.start or first < _snapshot_window(config.start)[1]:
+        days = [first]
+    else:
+        days = [config.start] + ([first] if first <= config.end else [])
+    return days + [
+        yearly(y) for y in range(start_year + 1, end_year + 1) if yearly(y) <= config.end
+    ]
+
+
 def parent_symbol(product: str) -> str:
     """Databento 中对应某期货品种全部合约的父级代码。"""
     return f"{product}.FUT"
@@ -123,6 +154,95 @@ def estimate_cost(client, config: IndividualConfig, products: list[str]) -> floa
             print("  Treating this product's cost as unknown, not as zero.")
             return float("nan")
     return total
+
+
+def _snapshot_window(day: str) -> tuple[str, str]:
+    """计划中的交易日请求一个时段，其他起点请求一周。
+
+    窗口起点可能是周末或假日，一周范围可覆盖下个交易日；`reduce_definitions` 会把同一合约的多个快照归并为一行。"""
+    days = 1 if day in DefinitionsConfig().snapshot_dates else 7
+    return day, (date.fromisoformat(day) + timedelta(days=days)).isoformat()
+
+
+def estimate_definitions_cost(client, config: IndividualConfig, products: list[str]) -> float:
+    """汇总各品种各年度定义快照的 Databento 费用估计。"""
+    total = 0.0
+    for product in products:
+        for day in snapshot_dates(config):
+            start, end = _snapshot_window(day)
+            try:
+                total += client.metadata.get_cost(
+                    dataset=config.dataset,
+                    symbols=[parent_symbol(product)],
+                    schema="definition",
+                    start=start,
+                    end=end,
+                    stype_in="parent",
+                )
+            except Exception as e:  # noqa: BLE001 - a failed estimate must not read as $0
+                print(f"  WARNING: cost estimate failed for {product} on {day}: {e}")
+                print("  Treating the definitions' cost as unknown, not as zero.")
+                return float("nan")
+    return total
+
+
+def reduce_definitions(raw: pl.DataFrame) -> pl.DataFrame:
+    """每个单腿合约一行，以代码和到期日期共同为键。
+
+    `raw` 包含多个快照的定义及请求使用的 `product`、`snapshot_date`。剔除 `instrument_class` 为 "S" 的日历价差。同一合约保留最新定义；单位年份代码每十年重复，单独代码不能作主键。"""
+    return (
+        raw.filter(pl.col("instrument_class") == "F")
+        .sort("snapshot_date", descending=True)
+        .unique(subset=["product", "symbol", "expiration"], keep="first")
+        .select(
+            "product",
+            "symbol",
+            "expiration",
+            pl.col("unit_of_measure_qty").cast(pl.Float64).alias("multiplier"),
+            pl.col("min_price_increment").cast(pl.Float64).alias("tick_size"),
+            pl.col("unit_of_measure").cast(pl.String).alias("unit"),
+        )
+        .sort("product", "expiration")
+    )
+
+
+def download_definitions(client, config: IndividualConfig, products: list[str]) -> pl.DataFrame:
+    """获取并归并每个品种的年度定义快照。"""
+    snapshots = []
+    for product in products:
+        for day in snapshot_dates(config):
+            start, end = _snapshot_window(day)
+            data = client.timeseries.get_range(
+                dataset=config.dataset,
+                symbols=[parent_symbol(product)],
+                schema="definition",
+                start=start,
+                end=end,
+                stype_in="parent",
+            )
+            df = pl.from_pandas(data.to_df().reset_index())
+            if df.is_empty():
+                continue
+            snapshots.append(
+                df.select(
+                    "symbol",
+                    "instrument_class",
+                    "expiration",
+                    "unit_of_measure_qty",
+                    "min_price_increment",
+                    "unit_of_measure",
+                ).with_columns(pl.lit(product).alias("product"), pl.lit(day).alias("snapshot_date"))
+            )
+
+    if not snapshots:
+        msg = f"Databento returned no definitions for {products}"
+        raise SystemExit(msg)
+    definitions = reduce_definitions(pl.concat(snapshots))
+    empty = set(products) - set(definitions["product"].unique())
+    if empty:
+        msg = f"No outright contract definitions for {sorted(empty)}"
+        raise SystemExit(msg)
+    return definitions
 
 
 def download_product(client, config: IndividualConfig, product: str, path: Path) -> int:
@@ -202,6 +322,11 @@ def main() -> int:
     parser.add_argument(
         "--force", "-f", action="store_true", help="Re-download even if the file exists"
     )
+    parser.add_argument(
+        "--definitions",
+        action="store_true",
+        help="Download the contract definitions file instead of the price bars",
+    )
     parser.add_argument("--config", type=Path, default=None, help="Path to config YAML")
     parser.add_argument("--data-dir", type=Path, default=None, help="Override the data directory")
     args = parser.parse_args()
@@ -216,6 +341,9 @@ def main() -> int:
         config.start = args.start_date
     if args.end_date:
         config.end = args.end_date
+    if config.start > config.end:
+        print(f"ERROR: the window starts after it ends: {config.start} to {config.end}")
+        return 1
 
     products = args.products or list(config.products)
     unknown = [p for p in products if p not in config.products]
@@ -226,24 +354,42 @@ def main() -> int:
 
     data_dir = resolve_data_dir(args.data_dir)
 
-    todo, have = [], []
-    for product in products:
-        path = output_path(data_dir, config, product)
-        (have if path.exists() and not args.force else todo).append(product)
-
-    for product in have:
-        print(f"  {product}: already at {output_path(data_dir, config, product)} (--force to redo)")
-
-    if not todo:
-        print("\nNothing to do.")
-        return 0
-
-    print(f"\nTo download: {', '.join(todo)}")
-    for product in todo:
-        print(
-            f"  {product}  {parent_symbol(product)}  {config.schema}  "
-            f"{config.product_start(product)} to {config.product_end(product)}"
+    if args.definitions:
+        defs_path = definitions_path(data_dir)
+        existing = pl.read_parquet(defs_path) if defs_path.exists() else None
+        have = (
+            []
+            if existing is None or args.force
+            else [p for p in products if p in set(existing["product"])]
         )
+        for product in have:
+            print(f"  {product}: definitions already in {defs_path} (--force to redo)")
+        todo = [p for p in products if p not in have]
+        if not todo:
+            print("\nNothing to do.")
+            return 0
+        print(f"\nTo download: contract definitions for {', '.join(todo)}")
+        print(f"  snapshots on {', '.join(snapshot_dates(config))}")
+    else:
+        todo, have = [], []
+        for product in products:
+            path = output_path(data_dir, config, product)
+            (have if path.exists() and not args.force else todo).append(product)
+
+        for product in have:
+            path = output_path(data_dir, config, product)
+            print(f"  {product}: already at {path} (--force to redo)")
+
+        if not todo:
+            print("\nNothing to do.")
+            return 0
+
+        print(f"\nTo download: {', '.join(todo)}")
+        for product in todo:
+            print(
+                f"  {product}  {parent_symbol(product)}  {config.schema}  "
+                f"{config.product_start(product)} to {config.product_end(product)}"
+            )
 
     if args.dry_run:
         print("\n--dry-run: stopping before any request.")
@@ -262,7 +408,8 @@ def main() -> int:
         print(f"ERROR: could not initialize the Databento client: {e}")
         return 1
 
-    cost = estimate_cost(client, config, todo)
+    estimate = estimate_definitions_cost if args.definitions else estimate_cost
+    cost = estimate(client, config, todo)
     if cost != cost:  # NaN：至少一项估算失败
         print("\nRefusing to download without a cost estimate.")
         return 1
@@ -280,11 +427,26 @@ def main() -> int:
         print("Cancelled.")
         return 0
 
-    for product in todo:
-        path = output_path(data_dir, config, product)
-        print(f"\nDownloading {product} ...")
-        rows = download_product(client, config, product, path)
-        print(f"  {rows:,} rows -> {path}")
+    if args.definitions:
+        print("\nDownloading contract definitions ...")
+        definitions = download_definitions(client, config, todo)
+        print(f"  {definitions.height:,} contracts for {', '.join(todo)}")
+        if existing is not None:
+            # 保留其他品种的定义，只替换本次下载品种的记录。
+            kept = existing.filter(~pl.col("product").is_in(todo))
+            definitions = pl.concat(
+                [kept, definitions.select(kept.columns)], how="vertical_relaxed"
+            )
+            definitions = definitions.sort("product", "expiration")
+        defs_path.parent.mkdir(parents=True, exist_ok=True)
+        definitions.write_parquet(defs_path, compression="zstd")
+        print(f"  {definitions.height:,} contracts -> {defs_path}")
+    else:
+        for product in todo:
+            path = output_path(data_dir, config, product)
+            print(f"\nDownloading {product} ...")
+            rows = download_product(client, config, product, path)
+            print(f"  {rows:,} rows -> {path}")
 
     print("\nDone.")
     return 0

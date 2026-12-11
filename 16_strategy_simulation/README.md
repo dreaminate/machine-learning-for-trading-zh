@@ -125,6 +125,41 @@ MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 16_strategy_simulation/<notebo
 
 **主要程序库**：`ml4t-backtest` 提供事件驱动引擎、配置接口和交易分析；`ml4t-diagnostic` 提供投资组合统计、Sharpe 推断、Deflated Sharpe Ratio、Rademacher 界限和报告图表；`vectorbt` 用于向量化比较；此外各处还使用 `polars`、`numpy` 和 `plotly`。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+- [多重检验与研究者陷阱](https://ml4trading.io/primer/multiple-testing-and-the-researchers-trap/)
+- [Sharpe 比率的定义、年化与估计噪声](https://ml4trading.io/primer/sharpe-ratio-definition-annualization-and-estimation-noise/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+- [交易成本：价差、滑点与市场冲击](https://ml4trading.io/primer/trading-costs-spread-slippage-and-market-impact/)
+
+**进阶**
+
+- [相关数据的区块 bootstrap 与置换检验](https://ml4trading.io/primer/block-bootstrap-and-permutation-testing-for-dependent-data/)
+- [从信息系数到信息比率](https://ml4trading.io/primer/from-information-coefficient-to-information-ratio/)
+- [留出表现衰减与失败模式诊断](https://ml4trading.io/primer/holdout-decay-and-failure-mode-diagnosis/)
+- [标签重叠：有效样本为何少于表面数量](https://ml4trading.io/primer/label-overlap-why-your-sample-is-smaller-than-you-think/)
+- [因子研究中的多重检验与搜索代价](https://ml4trading.io/primer/multiple-testing-in-factor-research-the-search-tax-on-discovery/)
+- [多重检验、复现与因子动物园](https://ml4trading.io/primer/multiple-testing-replication-and-the-factor-zoo-after-the-replication-wars/)
+- [模型调参中的选择偏差](https://ml4trading.io/primer/selection-bias-in-model-tuning-why-your-best-validation-score-lies/)
+- [用换手率诊断策略对成本的承受力](https://ml4trading.io/primer/turnover-as-a-cost-survival-diagnostic/)
+- [策略家族的 White Reality Check 与 SPA bootstrap 推断](https://ml4trading.io/primer/whites-reality-check-and-spa-bootstrap-inference-for-strategy-families/)
+- [相同权重为何可能代表不同策略](https://ml4trading.io/primer/why-identical-weights-can-mean-different-strategies/)
+
+**高级**
+
+- [折减 Sharpe 与考虑搜索偏差的回测推断](https://ml4trading.io/primer/deflated-sharpe-ratio-and-search-aware-backtest-inference/)
+- [自相关及非正态收益下的 Sharpe 比率](https://ml4trading.io/primer/sharpe-ratio-under-autocorrelation-and-non-normal-returns/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

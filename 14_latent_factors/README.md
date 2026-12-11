@@ -129,6 +129,43 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "14_latent_factors"
 > `case_studies/<cs>/run_log/registry.db` 以及相应运行所写入的预测产物，并要求潜在因子管道已将数据填入这些位置。
 > 没有已登记潜在因子记录的案例不会出现在覆盖图中，且不会被视为失败。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [协方差矩阵、估计及其失效原因](https://ml4trading.io/primer/covariance-matrices-estimation-and-why-they-break/)
+- [特征值、特征向量与协方差几何](https://ml4trading.io/primer/eigenvalues-eigenvectors-and-the-geometry-of-covariance/)
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+- [动量与均值回归](https://ml4trading.io/primer/momentum-and-mean-reversion/)
+- [多重检验与研究者陷阱](https://ml4trading.io/primer/multiple-testing-and-the-researchers-trap/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+- [神经网络训练](https://ml4trading.io/primer/training-neural-networks/)
+
+**进阶**
+
+- [CAPM、APT 与 Fama–French：从 beta 到多因子定价](https://ml4trading.io/primer/capm-apt-and-fama-french-from-beta-to-multifactor-pricing/)
+- [用线性模型理解经典统计检验](https://ml4trading.io/primer/classical-statistical-tests-as-linear-models/)
+- [组合配置中的协方差收缩](https://ml4trading.io/primer/covariance-shrinkage-for-portfolio-allocation/)
+- [HAC 标准误与稳健推断](https://ml4trading.io/primer/hac-standard-errors-and-robust-inference/)
+- [多重检验、复现与因子动物园](https://ml4trading.io/primer/multiple-testing-replication-and-the-factor-zoo-after-the-replication-wars/)
+- [解读信息系数：稳定性、ICIR 与期限衰减](https://ml4trading.io/primer/reading-the-information-coefficient-stability-icir-and-horizon-decay/)
+- [随机贴现因子、无套利矩条件与 HJ 距离](https://ml4trading.io/primer/stochastic-discount-factors-no-arbitrage-moments-and-hj-distance/)
+
+**高级**
+
+- [条件因子结构：特征为何能预测载荷](https://ml4trading.io/primer/conditional-factor-structure-why-characteristics-predict-loadings/)
+- [因子模拟组合](https://ml4trading.io/primer/factor-mimicking-portfolios/)
+- [缺乏弹性的市场与资金流驱动的价格](https://ml4trading.io/primer/inelastic-markets-and-flow-driven-prices/)
+- [金融 PCA 的随机矩阵理论](https://ml4trading.io/primer/random-matrix-theory-for-pca-in-finance/)
+- [方差排名为何不同于定价排名：RP-PCA 的数学机制](https://ml4trading.io/primer/why-variance-rank-is-not-pricing-rank-the-math-behind-rp-pca/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

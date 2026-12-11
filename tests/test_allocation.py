@@ -138,8 +138,7 @@ def test_inverse_vol_long_short_is_dollar_neutral(synthetic_panel) -> None:
 
 
 def test_inverse_vol_produces_nonuniform_weights(synthetic_panel) -> None:
-    """权重按 1/σ 归一化——所选资产的波动率各不相同，因此权重不能退化为等权（top_k=4 时为 0.25）。
-    """
+    """权重按 1/σ 归一化——所选资产的波动率各不相同，因此权重不能退化为等权（top_k=4 时为 0.25）。"""
     predictions, prices = synthetic_panel
     out = compute_inverse_vol_weights(predictions, prices, top_k=4)
     last_ts = out["timestamp"].max()
@@ -456,10 +455,13 @@ def _two_asset_panel(n_dates: int = 200) -> tuple[pl.DataFrame, pl.DataFrame]:
 
 
 def test_mvo_allocates_a_two_asset_cross_section() -> None:
-    """`top_k=2` 是可求解的均值-方差问题，不应跳过该次再平衡。
+    """`top_k=2` is a solvable mean-variance problem, not a rebalance to skip.
 
-    Ledoit-Wolf 会收缩 2x2 协方差矩阵；对两个有界且总和为 1 的权重，SLSQP 求解是适定的。分配器过去要求至少三个名称，少于三个时便在每个日期执行
-    `continue`；对于 long-only 的 `top_k=2` sweep，这意味着每个日期都会跳过：函数返回空数据帧，engine 不会建仓，最终 2,063 个期间的 Sharpe 记为 0.0（ml4t/agent-workspace#1004）。
+    Ledoit-Wolf shrinks a 2x2 covariance and the SLSQP solve is well posed on two bounded
+    weights that sum to one. The allocator used to require three names and `continue` past
+    every date with fewer, which for a long-only `top_k=2` sweep meant every date: the
+    function returned an empty frame, the engine opened no position, and the run registered
+    as a Sharpe of 0.0 over 2,063 periods.
     """
     predictions, prices = _two_asset_panel()
     out = compute_mvo_weights(predictions, prices, top_k=2, lookback=63)

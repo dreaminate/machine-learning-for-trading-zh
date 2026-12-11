@@ -129,7 +129,7 @@ _QUICK_PARAMS = {
 
 # 已知会使用 register=True 的模型后缀（training_runs + prediction_sets）。
 # 与 NN_ 前缀之后的后缀进行匹配，因为笔记本编号会随案例研究而变化
-#（例如 causal_dml 在不同案例研究中的编号可能是 10、11、12 或 13）。
+# （例如 causal_dml 在不同案例研究中的编号可能是 10、11、12 或 13）。
 # 生成命令：grep -l "register=True" case_studies/*/[0-9][0-9]_*.py
 _REGISTERING_SUFFIXES = frozenset(
     {
@@ -247,11 +247,12 @@ def test_etf_checkpoint_contract_parameters_come_from_notebook_overrides() -> No
         overrides = get_overrides(f"case_studies/etfs/{stage}")["parameters"]
         parameters, _ = _quick_parameters("etfs", stage, overrides)
         assert {key: parameters[key] for key in expected} == expected
-        # 缩减项经过 _quick_parameters 后仍保持不变，并与笔记本自身的声明进行比较，
-        # 而不是与本文件中另行抄写的值比较。
-        # 此测试过去会抄写该值；上方文档字符串说明了这种做法的问题：两本笔记本不再采用相同缩减方式——
-        # 10_dl_tsmixer 在 ml4t/agent-workspace#988 中移除了 max_symbols——硬编码映射
-        # 检查到的是夹具值，而非实际行为。
+        # The reduction survives _quick_parameters unchanged, and it is compared against what
+        # the notebook itself declares rather than against a copy of it written down here.
+        # Transcribing the value is what this test used to do and what the docstring above
+        # describes going wrong: the two notebooks no longer reduce identically - 10_dl_tsmixer
+        # dropped its max_symbols to fix its prediction dispersion - and a hardcoded mapping
+        # fails on the fixture rather than on the behaviour.
         declared = overrides["PREVIEW_REDUCTIONS"]
         assert parameters["PREVIEW_REDUCTIONS"] == declared
         # 转换后的笔记本若不进行任何缩减，就会以错误 tier 运行 canonical 配置，

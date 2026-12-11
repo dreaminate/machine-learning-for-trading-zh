@@ -398,7 +398,6 @@
   # 的单线程速度比测量机器慢。ch10 任务的预算为 60 分钟，目前耗时 4-7 分钟，因此余量在任务
   # 总预算中。
   #
-  # ml4t/agent-workspace#1097.
   parameters:
     MAX_TRAIN_STEPS: 20
     MAX_EVAL_SAMPLES: 100
@@ -409,20 +408,22 @@
     N_SAMPLES: 100
   timeout: 600
 10_text_feature_engineering/06_finbert_cross_dataset:
-  # 在 CPU 上对整个数据集运行 FinBERT 推理会超过每单元格 300s 的限制：SAMPLE_SIZE 默认值为
-  # 10,000，大于数据集的 8,142 行，因此不会生效；实测空载耗时 334s，负载平均值为 9.5 时耗时
-  # 353s。notebook 通过简单的 `0 if torch.cuda.is_available()
-  # else -1` 回退逻辑选择设备，且没有 CUDA 检查，因此它需要缩减数据量，而不是 GPU 卡。设为
-  # 1,500 后可在 160s 内通过；作为基准的多数类占比从 43.1% -> 42.9%。ml4t/agent-workspace#1097。
+  # FinBERT inference over the whole split - the SAMPLE_SIZE default of 10,000 exceeds its 8,142
+  # rows, so it never binds - overruns the 300s per-cell limit on CPU: measured 334s idle, 353s
+  # under load 9.5. The notebook picks its device with a plain `0 if torch.cuda.is_available()
+  # else -1` fallback and has no CUDA guard, so what it needed was a reduction, not a card. At
+  # 1,500 it passes in 160s and the majority-class rate it benchmarks against moves
+  # 43.1% -> 42.9%.
   parameters:
     SAMPLE_SIZE: 1500
   timeout: 300
 10_text_feature_engineering/07_news_return_signals:
-  # 在 CPU 上运行：耗时来自嵌入计算，而非 GPU 卡。ml4t/agent-workspace#1116 对应的 fixture 没有
-  # 构建器，而是手工放入了一些合成新闻标题；其中的股票代码和年份并不在价格面板中，因此连接时
-  # 所有特征行都被丢弃，notebook 写出的面板为空，随后 08 也因此失败。现在 `tests/create_test_data.py`
-  # 的 `fnspid_news` 数据集会根据生产数据生成新闻；`test_the_news_fixture_lands_inside_the_price_panel`
-  # 用来确保新闻和价格处于同一时间窗口。
+  # Runs on CPU: the embedding pass is the cost, not the card. The news fixture was once a
+  # fixture with no builder - hand-placed synthetic headlines for tickers and years the price
+  # panel does not carry, so every feature row dropped at the join and the notebook wrote an
+  # empty panel that 08 then failed on. `tests/create_test_data.py`'s `fnspid_news` dataset now
+  # generates it from production, and `test_the_news_fixture_lands_inside_the_price_panel` is
+  # what keeps the two in the same window.
   #
   # MAX_ARTICLES 是控制开销的参数，其取值依据实测，而非猜测：`tests/pm_helpers.py` 中的
   # KERNEL_THREAD_CAP 将内核限制为单线程；notebook 会对每条新闻标题做两次 transformer 前向
@@ -444,14 +445,15 @@
     MIN_ASSETS_PER_DAY: 3
   timeout: 300
 10_text_feature_engineering/09_filing_text_signals:
-  # 源文件不要求 CUDA；该标记是出于成本考虑。FinBERT 会把每段约 6,500 词的 MD&A 拆成约 16 个
-  # 512-token 窗口，在 CPU 上处理每份文件需超过 15s。因此在测量过的两种规模下，FinBERT 评分
-  # 单元格都超过了每单元格 600s 的限制：MAX_SYMBOLS 为 5（75 份文件）时空载耗时 639s，
-  # MAX_FILINGS 为 40 时也再次超时。继续缩减会受阻，而不只是变慢：IC 循环会跳过任何满足
-  # `valid.height < 20` 的信号-期限组合，只有 12 份文件时所有组合都会被跳过。此前随后发生的
-  # NameError 已修复：现在 else 分支会绑定 `ic_summary`（ml4t/agent-workspace#1115），因此较小
-  # 规模可以运行完成，但不会生成 IC 图，也不会写入 ic_summary.parquet；CI 执行它所覆盖的内容
-  # 比表面看起来更少。继续缩小规模的事项是 ml4t/agent-workspace#1097，目前仍未关闭。
+  # No CUDA requirement in the source - the flag is a cost decision. FinBERT chunks each ~6,500
+  # word MD&A section into ~16 windows of 512 tokens and costs over 15s per filing on CPU, so its
+  # FinBERT scoring cell overran the 600s per-cell limit at both sizes measured: 639s idle with
+  # MAX_SYMBOLS 5 (75 filings), and again with MAX_FILINGS 40. Reducing further is blocked,
+  # not merely slow: the IC loop skips any signal-horizon pair with `valid.height < 20`, and at
+  # 12 filings that is every pair. The NameError that used to follow is fixed - the else branch
+  # binds `ic_summary` now - so a smaller size runs to completion,
+  # but it draws no IC figure and writes no ic_summary.parquet, which is a weaker thing for CI
+  # to execute than it looks.
   gpu: true
   parameters:
     MAX_SYMBOLS: 5
@@ -540,11 +542,12 @@
     N_TRIALS: 2
   timeout: 600
 12_gradient_boosting/07_hpo_comparison:
-  # 自 ml4t/agent-workspace#1101 起，每次提交都会运行该项；该改动为搜索增加了 notebook 会读取的
-  # 参数。在此之前并没有这样的参数：参数单元格声明了 `N_GRID_POINTS` 和 `N_OPTUNA_TRIALS`，
-  # 但 notebook 两者都未读取；开销由 `N_GRID = len(grid)` 决定，这是推导出来的值，而非声明的值。
-  # 现在 `PARAM_GRID` 是已声明的搜索空间，并决定两种搜索各自运行多少内容；`MAX_SYMBOLS` 限制
-  # 每次拟合使用的股票池规模。此处选择缩小股票池，是因为它不会改变比较本身。
+  # Per-commit since a change gave the searches a knob the notebook
+  # reads. It has none before that: the parameters cell declared `N_GRID_POINTS` and
+  # `N_OPTUNA_TRIALS`, the notebook read neither, and the cost came from `N_GRID = len(grid)`,
+  # derived rather than declared. `PARAM_GRID` is now the declared space and sets what both
+  # searches spend; `MAX_SYMBOLS` caps the universe each fit trains on, which is the reduction
+  # taken here because it leaves the comparison itself untouched.
   #
   # 没有 `gpu:`：这里没有任何代码请求使用设备；源文件中也没有 cuda、device_type、torch 或 gpu。
   # 也没有 `long_running:`：该标记表示 ">10min even with reduced params"
@@ -946,11 +949,12 @@
 19_risk_management/04_factor_exposure:
   timeout: 300
 19_risk_management/05_trade_shap_diagnostics:
-  # 2026-09-11 改为在 CPU 上运行。原先请求 `device_type="cuda"`，这要求 LightGBM 使用
-  # -DUSE_CUDA=1 编译；该 lockfile 解析出的 PyPI wheel 并非如此构建，因此 notebook 无处可运行：
-  # CI 和工作站上都不行。它上一次渲染来自一个缺少 Chrome 的 kaleido 容器，因此图中没有文字。
-  # `LGB_DEVICE` 现在默认为 "cpu"，且拟合时会断言 booster 确实使用了该设备。ml4t/agent-workspace#862。
-  # 工作站端到端实测耗时 12s，因此 300 足够。
+  # Moved to CPU 2026-09-11. It asked for `device_type="cuda"`, which needs a LightGBM built
+  # with -DUSE_CUDA=1; the PyPI wheel this lockfile resolves is not one, so the notebook ran
+  # nowhere - not in CI, not on the workstation, and its last render came from a container
+  # whose kaleido had no Chrome, so its figures carried no text. `LGB_DEVICE` now defaults to
+  # "cpu" and the fit asserts the booster honoured it.
+  # Measured 12s end to end on the workstation, so 300 is ample.
   timeout: 300
 19_risk_management/06_stress_testing:
   timeout: 300
@@ -983,9 +987,11 @@
     # 隔离的测试注册表中没有满足成本条件的 nasdaq 场外载体，
     # 因此无法解析其主干；应将成本/风险报告为 N/A，而不是抛出异常。
     ALLOW_MISSING_SPINE: true
-    # notebook 会拒绝在未提供全部九个注册表及其 holdout 回测时按完整模式运行，防止部分聚合结果
-    # 覆盖九个案例研究的产物，却被当作完整结果 (ml4t/agent-workspace#964)。预置的测试注册表并非
-    # 生产存储，也不应满足这项要求，因此只在这里放宽前置条件，不在其他地方放宽。
+    # The notebook refuses a full-mode run unless all nine registries are present and
+    # hold backtests, so a partial aggregation cannot overwrite the nine-case-study
+    # artifacts as if it were complete. The seeded test
+    # registry is not the production store and is not expected to satisfy that, so the
+    # precondition is relaxed here and nowhere else.
     REQUIRE_ALL_REGISTRIES: false
   timeout: 600
 20_strategy_synthesis/02_feature_evaluation:
@@ -1050,14 +1056,15 @@
   tier: weekly
   timeout: 300
 22_rag_financial_research/02_domain_embeddings_comparison:
-  # 此项此前因 "Requires RAG infrastructure (chromadb + embedding models) not
-  # provisioned in CI" 被跳过。它不导入 chromadb；而 chromadb 是核心依赖
-  # (pyproject.toml `dependencies`)，并非额外依赖，因此所有环境都会安装它。
-  # 实际阻止它运行的是 `REQUIRE_GPU`：这是一个默认值为 True、但此处未赋值的已声明参数；
-  # 它的检查会在加载任何模型之前抛出异常。将 REQUIRE_GPU 设为 false 后，它可在
-  # CUDA_VISIBLE_DEVICES="" 的 CPU 路径上通过。仍保留 weekly 级别，是因为确有一项外部依赖：
-  # 运行时要从 HuggingFace 下载 BAAI/bge-large-en-v1.5 (~1.3 GB) 和 all-MiniLM-L6-v2。
-  # 本地通过时使用的是已预热的 HF 缓存，因此不能代表 CI 的下载开销。ml4t/agent-workspace#1118。
+  # Was skipped as "Requires RAG infrastructure (chromadb + embedding models) not
+  # provisioned in CI". It imports no chromadb, and chromadb is a core dependency
+  # (pyproject.toml `dependencies`), not an extra, so it is provisioned everywhere.
+  # What actually stopped it is `REQUIRE_GPU`, a declared parameter defaulting to
+  # True that nothing here set: the guard raises before any model loads. With
+  # REQUIRE_GPU false it passes on the CPU path with CUDA_VISIBLE_DEVICES="".
+  # Stays weekly for the one external thing that is real: it pulls
+  # BAAI/bge-large-en-v1.5 (~1.3 GB) and all-MiniLM-L6-v2 from HuggingFace at run
+  # time. The local pass was against a warm HF cache, so it is not a CI cost.
   parameters:
     MAX_DOCUMENTS: 50
     MAX_QUERIES: 10
@@ -1072,10 +1079,9 @@
   tier: weekly
   timeout: 300
 22_rag_financial_research/03_hybrid_retrieval:
-  # 与 02 相同的错误跳过原因，也有相同的实际原因：`REQUIRE_GPU` 默认为 True，且没有任何配置
-  # 为它赋值。此项在 CPU 上 63s 通过（使用已预热的 HF 缓存，因此不能代表 CI 下载开销）。仍保留
-  # weekly 级别，是因为它会下载 all-MiniLM-L6-v2 和 cross-encoder/ms-marco-MiniLM-L-6-v2。
-  # ml4t/agent-workspace#1118。
+  # Same false reason as 02, same cause: `REQUIRE_GPU` defaulted True and nothing
+  # set it. Passes on CPU in 63s (warm HF cache, so not a CI cost). Stays weekly
+  # because it downloads all-MiniLM-L6-v2 and cross-encoder/ms-marco-MiniLM-L-6-v2.
   parameters:
     MAX_DOCUMENTS: 50
     MAX_QUERIES: 10
@@ -1084,26 +1090,30 @@
   tier: weekly
   timeout: 300
 22_rag_financial_research/04_ragas_evaluation:
-  # 此项此前因 "Requires OpenAI API access for ragas evaluator LLM" 被跳过。它没有 LLM 客户端，也不
-  # 导入 ragas：指标是在本地计算的 token 重合度；08_rag_security 的说明指出，这正是此 notebook
-  # 要测量的局限。它还带有 tier: weekly；即使取消跳过，这第二道门槛也会阻止它进入每次提交的运行。
-  # 两项设置都已移除；04 和 08 使用 CI fixture 一起运行，38s 通过。ml4t/agent-workspace#1118。
+  # Was skipped as "Requires OpenAI API access for ragas evaluator LLM". It has no
+  # LLM client and no ragas import: the metrics are token overlap computed locally,
+  # which is the weakness 08_rag_security's prose says this notebook measures. It
+  # also carried tier: weekly, a second gate that would have kept it out of the
+  # per-commit run even with the skip gone. Both removed; 04 and 08 together pass in
+  # 38s against the CI fixture.
   parameters:
     MAX_SAMPLES: 10
   timeout: 300
 22_rag_financial_research/05_10k_rag_assistant:
-  # 与 02 相同的错误跳过原因。此项确实导入 chromadb，但 chromadb 是核心依赖；因此原理由中声称它
-  # "not provisioned in CI" 并不适用于所提到的这个包。`REQUIRE_GPU` 默认为 True，且没有任何配置
-  # 为它赋值。RUN_LIVE_LLM 默认为 False，因此不会调用 OpenAI。此项在 CPU 上 81s 通过（使用已预热
-  # 的 HF 缓存）。仍保留 weekly 级别，是因为它需要下载 HuggingFaceEmbedding。ml4t/agent-workspace#1118。
+  # Same false reason as 02. This one does import chromadb - and chromadb is a core
+  # dependency, so "not provisioned in CI" was wrong about the one package it names.
+  # `REQUIRE_GPU` defaulted True and nothing set it. RUN_LIVE_LLM defaults False, so
+  # no OpenAI call is reached. Passes on CPU in 81s (warm HF cache). Stays weekly for
+  # the HuggingFaceEmbedding download.
   parameters:
     REQUIRE_GPU: false
   tier: weekly
   timeout: 300
 22_rag_financial_research/06_esg_rag_vs_finetune:
-  # `REQUIRE_GPU = True` 是模块常量，不是 papermill 参数；`torch.cuda.is_available()` 检查会抛出
-  # 异常。之后的 `parameter_device.type != "cuda"` 检查也会在已加载的 FinBERT 权重不在 GPU 卡上
-  # 时再次抛出异常。没有 CPU 路径。实测：隐藏 GPU 卡后 28s 失败。ml4t/agent-workspace#1097。
+  # `REQUIRE_GPU = True` is a module constant, not a papermill parameter, and the guard on
+  # `torch.cuda.is_available()` raises. The later `parameter_device.type != "cuda"` check raises
+  # again if the loaded FinBERT weights are not on the card. There is no CPU path. Measured: fails
+  # in 28s with the card hidden.
   gpu: true
   parameters:
     MAX_HEADLINES: 50
@@ -1115,12 +1125,14 @@
     NUM_QUARTERS: 2
   timeout: 300
 22_rag_financial_research/08_rag_security:
-  # 此项此前因 "Requires RAG infrastructure (chromadb + embedding models) not
-  # provisioned in CI" 被跳过。它两者都不导入，也带有 tier: weekly。两项设置都已移除。
-  # ml4t/agent-workspace#1118。
-  # MAX_ATTACK_CASES 是一个不得生效的上限：若取值介于 1 和 fixture 数量之间，notebook 会抛出异常；
-  # 因为删掉 fixture 就会删掉一种攻击类别，进而导致两个策略在不同的威胁集合上进行比较。它曾被
-  # 固定为 5；act_01 增至 6 后，该上限便不再生效。0 表示纳入全部攻击案例，fixture 增加时也不会过期。
+  # Was skipped as "Requires RAG infrastructure (chromadb + embedding models) not
+  # provisioned in CI". It imports neither, and carried tier: weekly as well. Both
+  # removed.
+  # MAX_ATTACK_CASES is a cap that must not bind: the notebook raises on any
+  # value between one and the fixture count, because dropping a fixture drops
+  # an attack class and the two policies would then be compared on different
+  # threat sets. It was pinned at 5, which stopped binding the moment act_01
+  # made six. 0 means all of them and cannot go stale as fixtures are added.
   parameters:
     MAX_ATTACK_CASES: 0
   timeout: 300
@@ -1143,9 +1155,9 @@
   skip_blocker:
     external: "CUDA device"
 23_knowledge_graphs/06_gnn_feature_engineering:
-  # 除非 `torch.cuda.is_available()` 为真，否则它会抛出异常；随后折循环创建的每个 tensor 都会使用
-  # `DEVICE = torch.device("cuda")`。没有 CPU 路径。实测：隐藏 GPU 卡后 28s 失败。
-  # ml4t/agent-workspace#1097。
+  # It raises unless `torch.cuda.is_available()`, then pins `DEVICE = torch.device("cuda")` for
+  # every tensor the fold loop builds. There is no CPU path. Measured: fails in 28s with the card
+  # hidden.
   gpu: true
   timeout: 600
 23_knowledge_graphs/03_graph_rag_qa:
@@ -1451,10 +1463,11 @@ case_studies/cme_futures/07_gbm:
   # 使用相同方式、在相同负载下测得：端到端耗时 172.9 s。保持 180 s。
   timeout: 180
 case_studies/cme_futures/08_tabular_dl:
-  # BATCH_SIZE、MAX_FOLDS、MAX_SYMBOLS、N_EPOCHS 和 LOOKBACK 是迁移前使用的参数。此 notebook 通过
-  # 共享目录规划运行，且不读取这些参数；因此虽然覆盖文件声称已缩减，实际并未缩减。这里的缩减由 CI
-  # fixture 提供。此项在 CI 中使用 CPU 运行 (ml4t/agent-workspace#1064)。`gpu: true` 导致所有无 GPU
-  # 卡的 runner（也就是所有 CI runner）都跳过此项，因此该阶段此前完全没有覆盖。
+  # BATCH_SIZE, MAX_FOLDS, MAX_SYMBOLS, N_EPOCHS and LOOKBACK were the pre-migration knobs.
+  # This notebook plans through the shared catalog and reads none of them, so setting them
+  # reduced nothing while the override file said it had. The CI fixture is the reduction here.
+  # Runs on the CPU in CI. `gpu: true` skipped it on every runner
+  # without a card, which is every CI runner, so this stage had no coverage at all.
   #
   # 2026-09-07 使用四核并隐藏 CUDA 测得 29.6 s (`taskset -c 0-3`)；测试数据为 2c068b5a，且使用
   # `_collect_preview_reductions` 在条目未声明缩减时注入的 `max_symbols: 5`。这台工作站上的四个专用
@@ -1503,12 +1516,14 @@ case_studies/cme_futures/09_dl_lstm:
     # `research_preview_parameters` 会注入每次运行各自的 WORKSPACE，而此 notebook 正是如此。
     # 启用 CPU 覆盖只需要增加 DEVICE 参数，其他都不需要；此项排在待处理的 09 refit 之后，目前尚未完成。
     #
-    # DEVICE 参数现在已经存在 (ml4t/agent-workspace#1064)，此项也会在 CPU 上运行。2026-09-07 使用
-    # 四核 (`taskset -c 0-3`)、隐藏 CUDA 实测 90.1 s；测试数据为 2c068b5a，且与上方 542 s 的测量一样
-    # 使用 `max_symbols: 5`。两次测量对应相同工作量：542/90 为 6.0，即测量时工作站承受的争用倍数；
-    # 该值记录在下方 `10a_pca` 条目中。两者都不是 CI 耗时。设置为 600 而非 300，是因为此 notebook
-    # 的两次测量相差 6 倍，原因来自 notebook 之外；只按无争用耗时设置预算，就会采用较幸运的读数。
-    # 应根据首批通过的 `cs-cme_futures` 运行重新校准。
+    # The DEVICE parameter now exists and this runs on the CPU.
+    # 90.1 s, measured 2026-09-07 on four cores (`taskset -c 0-3`) with CUDA hidden, against
+    # test-data 2c068b5a and the same `max_symbols: 5` the 542 s figure above was taken at.
+    # The two are the same work: 542/90 is 6.0, which is the contention factor the workstation
+    # was carrying when that run was timed, recorded in the `10a_pca` entry below. Neither is a
+    # CI number. 600 rather than 300 because the two measurements of this notebook differ by
+    # 6x for reasons outside it, and a budget that only clears the uncontended one is a budget
+    # sized to the luckier reading. Re-base on the first green `cs-cme_futures` runs.
     #
     # #857 按交易日历重建序列窗口后重新测得 137.7 s；读者可能会怀疑这一改动导致变慢，但事实并非如此：
     # 08_tabular_dl 属于表格模型，从不进入 `sequence_dataset.py`，却在同一次运行中从 29.6 -> 45.7 s。
@@ -1518,10 +1533,10 @@ case_studies/cme_futures/09_dl_lstm:
 case_studies/cme_futures/10_latent_factors:
   timeout: 180
 case_studies/cme_futures/10a_pca:
-  # 此处没有 PREVIEW_REDUCTIONS，这是根据测量得出的选择，而非遗漏。#942 曾将此条目列入十个声明了
-  # 缩减参数、但覆盖配置未实际设置这些参数的条目之一。确实如此，但这不等于不设置缩减就会失败：
-  # 2026-09-06，在重新生成的 fixture 上，针对其自身预置工作区运行定向任务，连续三次均通过，
-  # 分别耗时 57s、59s 和 62s，峰值占用 1.49 GB。
+  # No PREVIEW_REDUCTIONS, and that is a measurement rather than an omission. An audit listed this
+  # entry among ten declaring a reduction their overrides never set. True, and not the same as
+  # failing without one: run focused on its own seeded workspace against the regenerated
+  # fixture, 2026-09-06, it passed three times at 57s, 59s and 62s, peak 1.49 GB.
   #
   # 这些耗时是上限，并非 CI 耗时。当时工作站正在运行三条生产任务链并重新生成 fixture；在 24 核机器上
   # 测得每核可运行任务数为 22-26，争用倍数约为 6，与此 notebook 无关。应将其理解为“即使耗时乘以六，
@@ -1563,18 +1578,22 @@ case_studies/cme_futures/11_causal_dml:
 # 选股池——因此标签是它们唯一合并的维度。缩减到主要期限可以降低运行开销，同时不改变 notebook 的处理结构。
 # 剩余规模由 fixture 注册表自身决定。
 case_studies/cme_futures/12_model_analysis:
-  # 此项输入由 cme_futures::06_linear 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足该依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by cme_futures::06_linear into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 8 (RuntimeError): preview execution registered no complete validation predictions
   requires_stage: 06_linear
   timeout: 300
 case_studies/cme_futures/13_backtest:
-  # 此项输入由 cme_futures::06_linear 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足该依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by cme_futures::06_linear into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 9 (RuntimeError): preview execution found no complete validation predictions for ['fwd_ret_21d']
   requires_stage: 06_linear
   parameters:
@@ -1621,10 +1640,12 @@ case_studies/cme_futures/18_holdout_backtest:
     no_canonical_selection:
       of: cme_futures
 case_studies/cme_futures/19_strategy_analysis:
-  # 此项输入由 cme_futures::13_backtest 注册到同一工作区，而预置注册表中没有这些输入：
-  # tests/conftest.py 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，
-  # 因此这里声明阶段依赖，而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。
-  # 2026-09-09 单独运行此阶段复现了失败，错误如下：
+  # Its inputs are registered by cme_futures::13_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 9 (NoSelectableCandidates): No validation rank-1 candidate for cme_futures
   requires_stage: 13_backtest
   parameters:
@@ -1645,13 +1666,16 @@ case_studies/crypto_perps_funding/02_labels:
   timeout: 120
 case_studies/crypto_perps_funding/03_financial_features:
   timeout: 120
-# 此处将 max_symbols 设为 10，因为 fixture 有十个永续合约；上限应与其数量相同，不能更低。直到
-# 2026-09-07，此值一直是 5，而在此设置任何数值都无济于事：当时整个 crypto fixture 只有五个标的，
-# 因此该案例研究的 long-short `top_k_grid [3, 5, 10]` 中，没有任何一个集中度能形成两条互不重叠的腿；
-# `cs-crypto_perps_funding` 在 13_backtest 因 "no concentration declared ... can be realized" 失败。
-# 这是 ml4t/agent-workspace#1077 的问题；通过扩大 `tests/create_test_data.py:CRYPTO_SYMBOLS` 并重新生成
-# `intermediates/crypto_perps_funding` 修复。create_test_data.py 的 crypto 文件头记录了这种耦合关系，
-# 这也是此处的上限要设为 fixture 的完整宽度、不能更低的原因。若低于十个，就会在所设宽度上再次触发相同拒绝。
+# max_symbols is 10 here because the fixture is ten perpetuals, and the cap has to match it
+# rather than sit under it. It read 5 until 2026-09-07 and no value written here could have
+# helped: the whole crypto fixture was five names, so this case study's long-short
+# `top_k_grid [3, 5, 10]` had no member whose two disjoint legs fit, and
+# `cs-crypto_perps_funding` failed at 13_backtest with "no concentration declared ... can be
+# realized". That was fixed by widening
+# `tests/create_test_data.py:CRYPTO_SYMBOLS` and regenerating
+# `intermediates/crypto_perps_funding` against it - the coupling create_test_data.py's crypto
+# header records, and the reason a cap here is set to the fixture's width and not below it.
+# Setting it below ten would reproduce the same refusal at whatever width it named.
 case_studies/crypto_perps_funding/04_model_based_features:
   parameters:
     HMM_N_RESTARTS: 1
@@ -1688,9 +1712,10 @@ case_studies/crypto_perps_funding/07_gbm:
       max_symbols: 10
   timeout: 180
 case_studies/crypto_perps_funding/08_tabular_dl:
-# 此 notebook 在 CI 中使用 CPU 运行。此 notebook 及下方两个 notebook 都在各自的参数单元格中固定
-# `device: cuda`，而 runner 没有 GPU 卡，因此此前三个条目都设置了 `gpu: true` 并跳过；这也是
-# ml4t/agent-workspace#1064 将它们列入绿色 `cs-crypto_perps_funding` 仍未覆盖的 notebook 的原因。
+# Runs on CPU in CI. This notebook and the two below pin `device: cuda` in their own parameters
+# cell and the runners have no card, so until now all three carried `gpu: true` and skipped -
+# which is why they counted among the notebooks a green
+# `cs-crypto_perps_funding` never covered.
 #
 # `OVERRIDES` 会整体替换 notebook 的字典，而非与其合并 (`08_tabular_dl.py:148` 会直接传入
 # `overrides=OVERRIDES`)；因此 notebook 声明的每个键都必须在此重新列出。此 notebook 在 device
@@ -1748,10 +1773,11 @@ case_studies/crypto_perps_funding/11_causal_dml:
     # 级别下会解析出完整样本池。此 notebook 迁移到 PREVIEW_REDUCTIONS 后，迁移前的 CV_FOLDS、
     # MAX_SAMPLES、MAX_SYMBOLS 和 N_PLACEBO 都不再生效；相应取值在此映射中重新提供。
     #
-    # max_symbols 保持为 5，而 fixture 有 10 个标的；与 01、04 和 05 的上限不同，这样设置是合理的，
-    # 并非过时。那三个上限控制的是会为排序筛选提供数据的 loader；低于 fixture 宽度会重现
-    # ml4t/agent-workspace#1077 修复的集中度拒绝。这里是合并样本上的 DML 拟合，下游不会将其用于集中度
-    # 排名，因此将面板减半只会降低成本，不会改变可行性判断。
+    # max_symbols stays 5 while the fixture is 10, and unlike the caps on 01, 04 and 05 that is
+    # correct rather than stale. Those three cap a loader that feeds a ranked selection, so a cap
+    # under the fixture's width re-creates the concentration refusal that widening the fixture
+    # fixed. This is a pooled DML fit and nothing downstream ranks it into a concentration, so
+    # halving the panel is a cost reduction that changes no feasibility question.
     LABEL: fwd_ret_8h
     PREVIEW_REDUCTIONS:
       max_samples: 5000
@@ -1784,10 +1810,12 @@ case_studies/crypto_perps_funding/14_portfolio_management:
     - fwd_ret_8h
   timeout: 300
 case_studies/crypto_perps_funding/15_risk_management:
-  # 此项输入由 crypto_perps_funding::13_backtest 注册到同一工作区，而预置注册表中没有这些输入：
-  # tests/conftest.py 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，
-  # 因此这里声明阶段依赖，而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。
-  # 2026-09-09 单独运行此阶段复现了失败，错误如下：
+  # Its inputs are registered by crypto_perps_funding::13_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 6 (RuntimeError): no preview baseline or allocation backtest for fwd_ret_8h traded in this workspace
   requires_stage: 13_backtest
   parameters:
@@ -1797,10 +1825,12 @@ case_studies/crypto_perps_funding/15_risk_management:
     - fwd_ret_8h
   timeout: 600
 case_studies/crypto_perps_funding/16_costs:
-  # 此项输入由 crypto_perps_funding::15_risk_management 注册到同一工作区，而预置注册表中没有这些输入：
-  # tests/conftest.py 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，
-  # 因此这里声明阶段依赖，而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。
-  # 2026-09-09 单独运行此阶段复现了失败，错误如下：
+  # Its inputs are registered by crypto_perps_funding::15_risk_management into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 6 (RuntimeError): no preview baseline, allocation or overlay backtest for fwd_ret_8h traded in this workspace
   requires_stage: 15_risk_management
   parameters:
@@ -1809,7 +1839,7 @@ case_studies/crypto_perps_funding/16_costs:
   timeout: 600
 case_studies/crypto_perps_funding/17_holdout_predictions:
   skip: true
-  skip_reason: "Refits the funnel winner on the holdout fold, so it needs a registry carrying the validation sweep - resolve_solvent_carrier has no candidate to resolve against the CI fixture. Compounding it, the seeded grid strides weekdays, so an 8-hourly holdout window is unrepresentable in the fixture at all (ml4t/agent-workspace#960). No parameter reduces either: there is nothing to refit until the sweep has run."
+  skip_reason: "Refits the funnel winner on the holdout fold, so it needs a registry carrying the validation sweep - resolve_solvent_carrier has no candidate to resolve against the CI fixture. Compounding it, the seeded grid strides weekdays, so an 8-hourly holdout window is unrepresentable in the fixture at all. No parameter reduces either: there is nothing to refit until the sweep has run."
   skip_blocker:
     no_canonical_selection:
       of: crypto_perps_funding
@@ -1844,11 +1874,14 @@ case_studies/etfs/02_labels:
 case_studies/etfs/03_financial_features:
   timeout: 300
 case_studies/etfs/04_model_based_features:
-  # 不设置 MAX_SYMBOLS，原因与 02_labels 相同：CI fixture 已经只有 56 只 ETF，因此它本身就是缩减。
-  # 在此基础上再缩至 5 只，会让所有下游回测退化，而不是单纯变快。etfs 在含 24 只基金的价格面板上
-  # 声明了 top_k_grid [5, 10, 20]，因此三种方案都能通过可行性筛选；但参与排名的预测只覆盖 5 个标的，
-  # 所以 top-5、top-10 和 top-20 都持有整个横截面，资产篮子始终不变，12 次回测的 num_trades 均为 0。
-  # 四个 notebook (14、15、17、18) 因此受阻，问题记为 ml4t/agent-workspace#989。筛选必须有可供剔除的候选项。
+  # No MAX_SYMBOLS, for the reason 02_labels gives: the CI fixture is already only 56
+  # ETFs, so it IS the reduction. Cutting to 5 on top of it made every downstream
+  # backtest degenerate rather than fast. etfs declares top_k_grid [5, 10, 20] against a
+  # 24-fund price panel, so all three schemes pass the feasibility filter - but the
+  # predictions they rank covered 5 symbols, so top-5, top-10 and top-20 each held the
+  # whole cross-section, the basket never changed, and 12 of 12 backtests recorded
+  # num_trades=0. Four notebooks (14, 15, 17, 18) were blocked on that as
+  # The selection has to have something to reject.
   #
   # 不缩减估计调度。fixture 保留了完整的 2006-2025 交易日历史，因此每个声明的预热期都能得到满足，且每个重新拟合边界
   # 都与生产环境中的位置一致——这是值得检验的代码路径，因为此阶段现在要检验的正是该调度安排。只减少重启次数：它会将
@@ -1859,14 +1892,17 @@ case_studies/etfs/04_model_based_features:
 case_studies/etfs/05_evaluation:
   # 原因与上方 04 相同：此阶段也使用同一批预测，因此在这里缩减会再次缩小 04 为保留可行性而扩大的横截面。
   timeout: 900
-# 此案例研究的模型阶段都将 max_symbols 设为 6，而非 5；这个数是推导得出的，不是任意选择。`get_entry_schemes_for`
-# 会丢弃所有大于或等于信号排名股票池宽度的 `top_k`，因为持有 k 只股票中的 k 只等同于等权基准，而非筛选。
-# etfs 声明的 top_k_grid 为 [5, 10, 20]，且为 long-only，因此要让最小的声明集中度可实现，横截面至少要有 6 只；
-# 若为 5，所有方案都会被丢弃，sweep 不会注册任何结果。这是 ml4t/agent-workspace#989 记录的零交易状态，
-# #1003 则会将其明确报出。选择 6 而非更整齐的数值，是因为 cs-etfs 在 main 上已是耗时最长的案例研究任务，
-# 达 43 分钟，且模型开销会随横截面规模增加。6 个标的可达到：fixture 有 56 只基金
-# (`intermediates/etfs/features/financial.parquet`；2026-09-07 在 ml4t/third-edition-test-data 63a9e4e 上测得)，
-# 而非上方 02_labels 条目仍声称的 24 只。
+# max_symbols is 6 rather than 5 across this case study's model stages, and the number is
+# derived rather than chosen. `get_entry_schemes_for` drops any declared `top_k` at or above
+# the universe the signal ranks, because holding k of k is the equal-weight benchmark rather
+# than a selection. etfs declares top_k_grid [5, 10, 20] and is long-only, so 6 is the
+# smallest cross-section at which the smallest declared concentration is realizable - at 5
+# every scheme is dropped and the sweep registers nothing, which is the zero-trade state
+# the cross-section feasibility guard makes loud. Six rather than something rounder
+# because cs-etfs is already the longest case-study job on main at 43m and the model cost
+# scales with the cross-section. Six is reachable: the fixture carries 56 funds
+# (`intermediates/etfs/features/financial.parquet`, measured 2026-09-07 on
+# ml4t/third-edition-test-data 63a9e4e), not the 24 the 02_labels entry above still says.
 case_studies/etfs/06_linear:
   # 120s 是此处实测值，并非照搬。2026-09-04 抽样的 5 次绿色 `cs-etfs`
   # .github/workflows/test.yml 运行中，最慢一次为 16.1s，占预算的 13%；gbm 同类任务的 180s
@@ -1937,14 +1973,17 @@ case_studies/etfs/10_dl_tsmixer:
   # 21 天标签期限；preset 中的 60 满足这一要求。
   # DEVICE 和 POPULATION_NAME 必须成对设置，原因与 08_tabular_dl 中说明的相同。
   #
-  # 不设置 max_symbols，这是 ml4t/agent-workspace#988 的修复。此区块原先使用 `max_symbols: 5`，
-  # 理由是“与 04_model_based_features 保持一致”；04 移除自身上限后，这个理由不再成立，缩减仍将横截面
-  # 截到五只，而模型要拟合的时间特征产物却覆盖整个 fixture。Darts TSMixer 因二者不匹配而发生偏离：
-  # 注册保护拒绝了预测，每折 dispersion ratio 为 286 (score std 10.588，而 target std 为 0.037)；
-  # #988 还测得恢复迁移前 LOOKBACK=22 会使情况恶化四倍，达到 1285。问题既不在窗口，也不在该 issue
-  # 提到的共享控制项——tests/preset_patches.py 中的 tsmixer epoch 数和 darts 训练路径都不是原因。
-  # 只移除此行就能让整条链通过：2026-08-31 在容器中测量，阶段 01-10 全部通过，耗时 288.70s；
-  # 此 notebook 仍在其 180s 上限内。
+  # No max_symbols, and that is the fix for the divergence below. This block carried
+  # `max_symbols: 5` "to match 04_model_based_features" - a justification that stopped holding
+  # when 04's own cap was removed, so the reduction went on cutting the cross-section to five
+  # while the temporal artifact it fits against covered the whole fixture. Darts TSMixer
+  # diverged on the mismatch: the registration guard refused predictions at a per-fold dispersion
+  # ratio of 286 (score std 10.588 against a target std of 0.037), and a measurement showed that
+  # restoring the pre-conversion LOOKBACK of 22 made it four times worse at 1285. Neither the
+  # window nor the shared levers the issue named - the tsmixer epoch count in
+  # tests/preset_patches.py, the darts training path - were the cause. Removing this line alone
+  # takes the chain green: measured 2026-08-31 in the container, stages 01-10, 10 passed in
+  # 288.70s, with this notebook inside its 180s cap.
   #
   # 09_dl_lstm、11a_pca 和 11b_ipca 声明 max_symbols: 6，且都能通过。它们的区块原先也写着
   # “必须与 04 保持一致”；04 实际没有上限，因此已就地修正该说法。上述三个阶段需要的是它们目前能够满足的覆盖率下限。
@@ -1960,12 +1999,15 @@ case_studies/etfs/10_dl_tsmixer:
   # 争用测量：该 notebook 空载时 120s 内完成，负载时 120s 内无法完成，预算提高到 300 后才通过。
   timeout: 360
 case_studies/etfs/10a_dl_nlinear:
-  # 若没有此区块，notebook 会按未声明缩减参数的 preview 运行；`run_model_population` 会直接拒绝，
-  # 因此缺少条目会导致任务失败，而非仅仅变慢。
-  # 缩减方式与 10_dl_tsmixer 相同，而非 09_dl_lstm：不设置 max_symbols，理由见该区块——如果横截面
-  # 与时间特征产物覆盖范围不一致，就会发生 #988 测得的偏离。
-  # DEVICE 和 POPULATION_NAME 要成对设置，与 09_dl_lstm 相同：设备属于训练身份的一部分，因此 CPU
-  # 运行会声明不同的成员集合，必须使用自己的 population，不能发布到规范 population。
+  # Without a block here the notebook runs as a preview that declares no reduction, which
+  # `run_model_population` refuses outright, so an absent entry is a failed job rather than a
+  # slow one.
+  # The reductions match 10_dl_tsmixer rather than 09_dl_lstm: no max_symbols, for the reason
+  # that block states - a cap on the cross-section that the temporal artifact does not share is
+  # what was measured diverging.
+  # DEVICE and POPULATION_NAME travel together, as in 09_dl_lstm: the device is inside the
+  # training identity, so a CPU run declares a different member set and must name its own
+  # population rather than publish into the canonical one.
   parameters:
     DEVICE: cpu
     POPULATION_NAME: etfs-nlinear-preview
@@ -2012,31 +2054,35 @@ case_studies/etfs/11b_ipca:
   # 的超时依据：一个 notebook 空载时 120s 内完成，负载时 120s 内无法完成，预算提高到 300 后才通过。
   timeout: 780
 case_studies/etfs/11_latent_factors:
-  # 不需要 `gpu: true`。此 notebook 不拟合任何模型：它读取此系列声明的标签和模型菜单，并打印各模型的
-  # 发布情况；其自身标题对此也有说明——"What it writes:
-  # nothing. This notebook fits no model, registers no run and opens no holdout."。它导入 ast、re、yaml 和
-  # polars，不导入 torch。该标记让 notebook 为一块它从未请求过的 GPU 卡失去了测试覆盖机会
-  # (ml4t/agent-workspace#1064)。
+  # No `gpu: true`. This notebook fits nothing: it reads the family's declared labels and its
+  # model menu and prints who publishes what, and its own header says so - "What it writes:
+  # nothing. This notebook fits no model, registers no run and opens no holdout." It imports
+  # ast, re, yaml and polars, and no torch. The flag was costing coverage for a card the
+  # notebook never asks for.
   #
   # 2026-09-07 在隐藏 CUDA 的情况下，使用 test-data 2c068b5a 测得耗时 5.7 s。原有 900 s 预算是按
   # 此 notebook 并不执行的模型拟合工作量设置的；180 是该实测耗时的 30 倍，仍留有调整空间。应根据
   # 首批通过的 `cs-etfs` 运行重新校准。
   timeout: 180
 case_studies/etfs/11c_conditional_autoencoder:
-  # 11e 接入 research boundary 后取消了跳过设置 (ml4t/agent-workspace#991)。
-  # 这三个条目原先的 skip_reason 都写着“TEMPORARY: DL training 300s timeout under
-  # trimmed test-data”，但耗时从来不是实际失败原因；若 TEMPORARY 跳过原因只是运行时间，即使 notebook
-  # 变快也不会促使人们重新检查。
-  # 真正导致失败的是 ml4t/agent-workspace#926：features/model_based.parquet 只包含一种折划分，
-  # 即主要标签的折划分；而某个变体标签在第 0 折的验证窗口比产物中最后一个第 0 折日期晚 16 个交易日。
-  # validate_temporal_alignment 随后测得 231/247 = 93.5%，低于 0.95 下限并抛出异常。
+  # Un-skipped when 11e moved onto the research boundary.
+  # The skip_reason these three carried - "TEMPORARY: DL training 300s timeout under
+  # trimmed test-data" - was never what failed them, and a TEMPORARY skip whose stated
+  # cost is runtime never gets revisited because the notebook getting faster cannot help.
+  # What fails them is that features/model_based.parquet carries ONE
+  # fold geometry, the primary label's, and a variant label's fold-0 validation window
+  # runs 16 sessions past the artifact's last fold-0 date. validate_temporal_alignment
+  # then measures 231/247 = 93.5% against a 0.95 floor and raises.
   #
-  # LABELS 将每次运行固定到主要标签；其折划分与产物一致，因此 notebook 能在此得到测试，而非完全
-  # 不运行。这是调度限制，不是修复：#926 完成且产物提供每个标签各自的折划分后，应删除 LABELS 行，
-  # 让这两个已声明标签都在 CI 中拟合。POPULATION_NAME 也要一并指定，因为缩减运行会声明不同的成员集，
-  # 不能发布到规范 population。DEVICE 设为 cpu，是因为 config/setup.yaml 将此模型系列设为 cuda，且库
-  # 不会自动替换设备；设备属于训练身份的一部分，因此 CPU 拟合会使用自己的名称发布。n_epochs 不在此
-  # 设置：preset_patches.py 已缩减这些 preset，在此声明会覆盖原有修改。
+  # LABELS pins each run to the primary label, whose geometry IS the artifact's, so the
+  # notebook is exercised here instead of not at all. It is a scheduling restriction and
+  # not a fix: once the artifact carries per-label geometry, delete the
+  # LABELS line and these fit both declared labels in CI. POPULATION_NAME travels with it
+  # because a narrowed run declares a different member set and cannot publish the
+  # canonical population. DEVICE is cpu because config/setup.yaml declares this family on
+  # cuda and the library refuses to substitute; the device is inside the training identity,
+  # so the CPU fit publishes under its own name. n_epochs stays out - preset_patches.py
+  # already reduces these presets and declaring it here would replace that patch.
   #
   # 采用 `folds` 缩减的理由见下方 11d：etfs fixture 预置八折；此 fixture 覆盖 2007-2025 年，而
   # seoa 覆盖 2017-2021 年，因此同一模型在此处要处理约四倍的交易日。11d 达到上限后采用了缩减；
@@ -2063,21 +2109,25 @@ case_studies/etfs/11c_conditional_autoencoder:
       max_symbols: 6
   timeout: 900
 case_studies/etfs/11d_stochastic_discount_factor:
-  # 11d 已取消跳过。它是唯一会加载初始发布版宏观面板的潜在因子成员；config/setup.yaml 中声明该面板使用
-  # modeling.latent_factors.macro_context.source: alfred_initial_release，而当时 fixture 中没有该数据：
-  # data/macro/ 目录有 fred_macro{,_raw,_dictionary,_raw_dictionary,_metadata}.parquet，却没有
-  # fred_macro_initial_release.parquet；该文件从未构建，并非被 gitignore 忽略。该文件由
-  # `data/macro/download_alfred.py` 构建并提交到 test-data 仓库 (ml4t/agent-workspace#1035)。面板从
-  # 2010-11-22 开始，这是 ALFRED 的 VIXCLS 历史版本的起始日；etfs fixture 覆盖到 2007 年，因此宏观
-  # 背景数据只覆盖了该窗口后半段，而非整个窗口。
+  # Un-skipped. It is the only latent member that loads the initial-release macro panel
+  # config/setup.yaml declares (modeling.latent_factors.macro_context.source:
+  # alfred_initial_release), and that fixture did not exist - data/macro/ shipped
+  # fred_macro{,_raw,_dictionary,_raw_dictionary,_metadata}.parquet and no
+  # fred_macro_initial_release.parquet, never built rather than gitignored. Built by
+  # `data/macro/download_alfred.py` and committed to the test-data repo.
+  # The panel starts 2010-11-22, which is where ALFRED's
+  # VIXCLS vintages start; the etfs fixture reaches back to 2007, so the macro context
+  # covers the later part of that window and not the whole of it.
   #
   # 若改读 fred_macro.parquet，就会产生前视偏差：该文件是最终修订版序列，而此成员要求使用时点版本。
   #
-  # 设置 LABELS、POPULATION_NAME 和 DEVICE 的原因与上方 11c 和 11e 相同：ml4t/agent-workspace#926 导致
-  # features/model_based.parquet 仅包含一种折划分；缩减运行不能发布到规范 population；且该模型系列在配置中
-  # 指定 cuda，库不会自动替换设备。此处明确设置三个 epoch 预算，是因为 preset_patches.py 修改的是
-  # `n_epochs`，但该模型不读取它——模型使用 n_epochs_unc、n_epochs_moment 和 n_epochs_cond，因此未缩减运行
-  # 会训练 256 + 64 + 1024 个 epoch。
+  # LABELS, POPULATION_NAME and DEVICE for the same reasons as 11c and 11e above:
+  # features/model_based.parquet still carries one fold
+  # geometry, a narrowed run cannot publish the canonical population, and the family is
+  # declared on cuda where the library refuses to substitute a device. The three epoch
+  # budgets are stated because preset_patches.py patches `n_epochs`, which this model does
+  # not read - its budgets are n_epochs_unc, n_epochs_moment and n_epochs_cond, so an
+  # unreduced run trains 256 + 64 + 1024 epochs.
   #
   # 此处需要缩减折数，而 seoa 条目不需要。两个 fixture 覆盖的时间长度不同：seoa 为 2017-2021 年，etfs 为
   # 2007-2025 年；即使股票池宽度和 epoch 预算相同，此 notebook 也要处理约四倍的交易日。运行全部八折时，
@@ -2139,8 +2189,9 @@ case_studies/etfs/13_model_analysis:
 # 15 到 19 使用相同的股票池：它们会重新定价、叠加风险处理并重放 14 的回测。若运行加载的基金数量不同，
 # 读取的价格面板就会与已注册的策略规格不匹配。
 #
-# 此前的五项 #989 跳过设置已随导致问题的上限一起移除，没有再加更窄的跳过条件：移除它们的目的，
-# 正是让此任务实际覆盖此前被跳过、却被报告为通过的整条链。
+# The five zero-trade skips are gone with the cap that caused them. They are not replaced with a
+# narrower skip: the whole point of removing them is that this job now exercises the chain it
+# was reporting green while stepping over.
 #
 # 此区块统一提高超时：下方每个阶段现在都处理 24 只基金，而之前只有 5 只；旧预算是按较窄的面板测得。
 #
@@ -2365,10 +2416,12 @@ case_studies/fx_pairs/13_backtest:
     TOP_N_PREDICTIONS: 2
   timeout: 900
 case_studies/fx_pairs/14_portfolio_management:
-  # 此项输入由 fx_pairs::13_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by fx_pairs::13_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (ValueError): official population name 'fx_pairs:preflight:equal-weight-baselines' resolved to 0 current identities among 0 snapshots
   requires_stage: 13_backtest
   research_preview: false
@@ -2378,10 +2431,12 @@ case_studies/fx_pairs/14_portfolio_management:
     TOP_N_CONFIGS: 1
   timeout: 900
 case_studies/fx_pairs/15_risk_management:
-  # 此项输入由 fx_pairs::13_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by fx_pairs::13_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (ValueError): official population name 'fx_pairs:preflight:equal-weight-baselines' resolved to 0 current identities among 0 snapshots
   requires_stage: 13_backtest
   research_preview: false
@@ -2390,10 +2445,12 @@ case_studies/fx_pairs/15_risk_management:
     MAX_RISK_VARIANTS: 3
   timeout: 900
 case_studies/fx_pairs/16_costs:
-  # 此项输入由 fx_pairs::13_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by fx_pairs::13_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (ValueError): official population name 'fx_pairs:preflight:equal-weight-baselines' resolved to 0 current identities among 0 snapshots
   requires_stage: 13_backtest
   research_preview: false
@@ -2430,22 +2487,26 @@ case_studies/fx_pairs/19_strategy_analysis:
       of: fx_pairs
       names:
         - fx_pairs:holdout-candidates
-# 此处 max_symbols 保持为 5。按 top_k_grid [5, 10, 20] 和 long-short 计算，最小的声明集中度需要
-# 2 x 5 = 10 个互不重叠的标的；原始 fixture 本身能提供这些标的：`data/equities/market/nasdaq100/minute_bars`
-# 包含 12 个有报价的标的。真正的限制在下一层。模型阶段根据折分产物拟合；
-# `intermediates/nasdaq100_microstructure/folds/*/fold_*_meta.parquet` 在 2026-09-07 测得只有 5 个标的
-# (ml4t/third-edition-test-data 63a9e4e)。模型阶段的 `max_symbols` 只能从折分股票池中选取，不能扩大
-# 其范围，因此即使上限设为 10，基于 5 只标的的折分仍只会注册 5 只标的的预测。CI 在运行 34157373964
-# 中也测得了这一点：所有阶段都运行了，但 14_backtest 仍因排名横截面只有 5 个标的而拒绝继续。若提高
-# 01-05 的上限却不扩大折分，还会重现 ml4t/agent-workspace#988 和下方 04 条目所述的偏离：特征覆盖 10 个标的，
-# 折分却只有 5 个。
+# max_symbols stays 5 here. The arithmetic asks for 10 - top_k_grid [5, 10, 20] and
+# long-short, so the smallest declared concentration needs 2 x 5 = 10 disjoint names - and the
+# raw fixture could supply it: `data/equities/market/nasdaq100/minute_bars` carries 12 symbols,
+# all with quotes. What binds is one step further in. The model stages fit from the fold
+# artifacts, and `intermediates/nasdaq100_microstructure/folds/*/fold_*_meta.parquet` carries
+# 5 symbols on ml4t/third-edition-test-data 63a9e4e, measured 2026-09-07. `max_symbols` at a
+# model stage selects from the fold universe and cannot widen past it, so a cap of 10 over
+# 5-symbol folds still registers 5-symbol predictions - which is what CI measured on
+# 34157373964, where every stage ran and 14_backtest still refused at a ranked cross-section
+# of 5. Raising 01-05 without the folds also re-creates the dispersion
+# divergence the 04 entry below warns about: features over 10 names, folds over 5.
 #
-# etfs 和 cme_futures 在本文件中提高了上限，因为它们预置的折分宽度已足够，分别为 55-56 和 30，
-# 因此模型阶段的上限可以从折分中选取。nasdaq 和 crypto_perps_funding 的折分最初都只有 5 个标的，
-# 两者都需要重新生成 fixture，而非增加覆盖项 (ml4t/agent-workspace#1077)。crypto 已处理：
-# CRYPTO_SYMBOLS 有 10 个标的，且 `intermediates/crypto_perps_funding` 已据此重新生成。nasdaq 尚未处理，
-# 扩大其股票池受 ml4t/agent-workspace#1019 阻塞：特征面板已有 98.8 MB，接近 GitHub 单文件 100 MB 上限；
-# 扩大面板前必须先解决文件体积问题。
+# etfs and cme_futures are raised in this same file because their seeded folds are already
+# wide - 55-56 and 30 - so a model-stage cap selects from them. nasdaq and
+# crypto_perps_funding were the two whose folds were generated at 5, and both needed the
+# fixture regenerated rather than an override. crypto is done:
+# CRYPTO_SYMBOLS carries ten and `intermediates/crypto_perps_funding` was regenerated against
+# them. nasdaq is not, and its widening is blocked on the file-size limit - its feature
+# panel is already 98.8 MB against GitHub's 100 MB per-file limit, so widening the panel has
+# to answer that first.
 case_studies/nasdaq100_microstructure/01_feasibility_analysis:
   parameters:
     MAX_SYMBOLS: 12
@@ -2704,30 +2765,36 @@ case_studies/sp500_equity_option_analytics/05_evaluation:
     MAX_SYMBOLS: 21
   timeout: 300
 case_studies/sp500_equity_option_analytics/06_linear:
-  # 120s 是此处实测值，并非照搬。2026-09-04 抽样的 5 次绿色 `cs-sp500_equity_option_analytics`
-  # .github/workflows/test.yml 运行中，最慢一次为 20.0s，占预算的 17%；gbm 同类任务的 180s
-  # 预算下耗时 31.9s。线性阶段比 gbm 同类阶段工作量大的判断适用于 us_equities_panel：其缩减后仍有
-  # 三个标签 x 16 种配置；但不适用于这里，因为 preview 缩减了网格，且在测量过的每个案例研究中，
-  # gbm 都比线性阶段更慢。此处的级别采用本文件其他已提高的条目所述的三分之一界线。
-  # 此处明确设置 max_symbols，因为 notebook 未声明缩减时，并不会按完整规模运行：tests/pm_helpers.py 中的
-  # _collect_preview_reductions 会将 max_symbols: 5 作为回退值。股票池只有 5 个标的时，top_k_grid [5, 10, 20]
-  # 中没有可实现的集中度——此案例研究为 long-only，只有 k 小于可交易标的数时，该 k 才会保留——因此
-  # 14_backtest 会拒绝所有已声明标签。#852 为这四个流程阶段确定的股票池宽度是 21，必须设为该值，而非
-  # 任意高于 5 的数：get_top_k_for 会读取价格面板和排名横截面中较小的宽度，因此若模型阶段使用的股票池
-  # 比整个流程更窄，sweep 就会被该阶段的宽度限制，无论流程声明了多大股票池。宽度为 21 时，setup.yaml
-  # 声明的三种集中度都可实现；宽度为 10 时则只能实现 k=5。ml4t/agent-workspace#1077。
+  # 120s is measured here, not copied. Slowest of 5 green `cs-sp500_equity_option_analytics` runs of
+  # .github/workflows/test.yml sampled 2026-09-04: 20.0s, 17% of the budget, against
+  # 31.9s for the gbm sibling on its 180. The premise that the linear stage does more work
+  # than its gbm sibling holds for us_equities_panel, whose reduction leaves all three
+  # labels x 16 configurations; it does not hold here, where the preview reduction cuts the
+  # grid and the gbm run is the slower of the two in every case study measured. The tier is
+  # the one-third line the raised entries elsewhere in this file state.
+  # max_symbols is stated because a notebook that declares no reduction does not run unreduced:
+  # _collect_preview_reductions in tests/pm_helpers.py injects max_symbols: 5 as the fallback. At
+  # five names top_k_grid [5, 10, 20] has no realizable member - this case study is long-only, so
+  # a k survives only while k < the tradeable count - and 14_backtest refuses for every declared
+  # label. 21 is the number #852 gave the four chain stages, and it has to be this number rather
+  # than any width above five: get_top_k_for reads the narrower of the price panel and the ranked
+  # cross-section, so a model stage fitting a narrower universe than the chain caps the sweep at
+  # its own width whatever the chain declares. At 21 all three concentrations are realizable,
+  # which is what setup.yaml declares; at ten only k=5 is.
   parameters:
     PREVIEW_REDUCTIONS:
       max_symbols: 21
   timeout: 120
 case_studies/sp500_equity_option_analytics/07_gbm:
-  # 此处明确设置 max_symbols，因为 notebook 未声明缩减时，并不会按完整规模运行：tests/pm_helpers.py 中的
-  # _collect_preview_reductions 会将 max_symbols: 5 作为回退值。股票池只有 5 个标的时，top_k_grid [5, 10, 20]
-  # 中没有可实现的集中度——此案例研究为 long-only，只有 k 小于可交易标的数时，该 k 才会保留——因此
-  # 14_backtest 会拒绝所有已声明标签。#852 为这四个流程阶段确定的股票池宽度是 21，必须设为该值，而非
-  # 任意高于 5 的数：get_top_k_for 会读取价格面板和排名横截面中较小的宽度，因此若模型阶段使用的股票池
-  # 比整个流程更窄，sweep 就会被该阶段的宽度限制，无论流程声明了多大股票池。宽度为 21 时，setup.yaml
-  # 声明的三种集中度都可实现；宽度为 10 时则只能实现 k=5。ml4t/agent-workspace#1077。
+  # max_symbols is stated because a notebook that declares no reduction does not run unreduced:
+  # _collect_preview_reductions in tests/pm_helpers.py injects max_symbols: 5 as the fallback. At
+  # five names top_k_grid [5, 10, 20] has no realizable member - this case study is long-only, so
+  # a k survives only while k < the tradeable count - and 14_backtest refuses for every declared
+  # label. 21 is the number #852 gave the four chain stages, and it has to be this number rather
+  # than any width above five: get_top_k_for reads the narrower of the price panel and the ranked
+  # cross-section, so a model stage fitting a narrower universe than the chain caps the sweep at
+  # its own width whatever the chain declares. At 21 all three concentrations are realizable,
+  # which is what setup.yaml declares; at ten only k=5 is.
   parameters:
     PREVIEW_REDUCTIONS:
       max_symbols: 21
@@ -2909,11 +2976,12 @@ case_studies/sp500_equity_option_analytics/14_backtest:
   #
   # 主要标签排在第一位，因此第一次运行与此条目原先的行为相同。
   #
-  # 所有标签的 MAX_SYMBOLS 都设为 21，依据来自 #850：此处每个标签的 backtest.sweep.top_k_grid 均为
-  # [5, 10, 20]，且该案例研究是 long-only，因此只有 k < n_assets 的方案会保留。股票数为 3 时，所有方案
-  # 都不可实现，sweep 会运行 `6 predictions x 0 schemes` 网格；股票数为 6 时只能实现 ew_top5。
-  # 股票数为 21 时三个方案都可实现，与 fixture 的声明一致；预置预测含 27 个标的，因此价格面板有足够标的
-  # (ml4t/agent-workspace#1084)。
+  # MAX_SYMBOLS is 21 on every one of them, from #850: backtest.sweep.top_k_grid
+  # declares [5, 10, 20] for every label here and the case study is long-only, so a
+  # scheme survives when k < n_assets. Three symbols realized none of them and the
+  # sweep ran a `6 predictions x 0 schemes` grid; six realizes only ew_top5.
+  # Twenty-one realizes all three, which is what the fixture declares, and the seeded
+  # predictions carry 27 symbols so the panel has the names.
   invocations:
     - id: fwd_ret_5d
       parameters:
@@ -2961,10 +3029,13 @@ case_studies/sp500_equity_option_analytics/15_portfolio_management:
   # 而不是 CI 实际覆盖的设置。即使首阶段没运行到足以显示问题，整条链读取两个不同股票池仍然是错误的，
   # 因此仍保留该声明。
   #
-  # 这里不能像 us_firm_characteristics 那样把模型阶段的股票池提高到 41：11d_stochastic_discount_factor
-  # 在此分支运行时以 5 个标的耗时 673.0s (同一提交区间的 main 为 649.8s)，占整个 job 的 43%；将股票池
-  # 扩大四倍就会使它本身成为一项独立任务。该发现归入 ml4t/agent-workspace#1084，此处不再通过增加宽度处理。
-  # 与上方 14_backtest 使用相同的五个标签，因为此阶段也接收 LABEL，并读取前一阶段为该标签注册的内容。
+  # Raising the model stages is not the answer 41 was in us_firm_characteristics:
+  # 11d_stochastic_discount_factor measured 673.0s at 5 symbols on this branch's run
+  # (649.8s on main at the same commit range), which is 43% of the whole job, so four
+  # times the universe is a job of its own. The finding belongs with
+  # the sweep's empty-grid defect and is not chased with a wider number here.
+  # The same five labels as 14_backtest above, because this stage takes LABEL
+  # too and reads what the previous one registered for that label.
   invocations:
     - id: fwd_ret_5d
       parameters:
@@ -3253,10 +3324,12 @@ case_studies/sp500_options/11_model_analysis:
         - sp500-options-tabular-dl-validation-v1
         - sp500-options-sequence-validation-v1
 case_studies/sp500_options/12_backtest:
-  # 此项输入由 sp500_options::06_linear 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by sp500_options::06_linear into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (RuntimeError): preview execution found no complete validation predictions for ['ret_to_expiry']
   requires_stage: 06_linear
   # MAX_SYMBOLS 和 TOP_K 已移除：notebook 从 setup.yaml 读取集中度网格，从 signal 读取股票池；这两个参数名
@@ -3277,10 +3350,12 @@ case_studies/sp500_options/12_backtest:
     PREVIEW_MAX_PREDICTIONS: 4
   timeout: 900
 case_studies/sp500_options/13_portfolio_management:
-  # 此项输入由 sp500_options::12_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by sp500_options::12_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (RuntimeError): preview execution found no complete baseline backtests for 'ret_to_expiry'
   requires_stage: 12_backtest
   # PREVIEW_MAX_BASELINE_CONFIGS 是 preview 自身的候选名单宽度，计数单位是模型配置，而非回测行：基准阶段
@@ -3305,10 +3380,12 @@ case_studies/sp500_options/14_risk_management:
       names:
         - sp500-options-strategy-candidates-v1
 case_studies/sp500_options/15_costs:
-  # 此项输入由 sp500_options::12_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by sp500_options::12_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 5 (RuntimeError): preview execution found no complete baseline backtests for 'ret_to_expiry'
   requires_stage: 12_backtest
   # 与上方 13 一样完成转换，但这里再向后一个阶段：此 notebook 原先读取固定的 PREVIEW_BASELINE_HASHES，
@@ -3564,10 +3641,12 @@ case_studies/us_equities_panel/14_causal_dml:
     PREVIEW_N_PLACEBO: 25
   timeout: 120
 case_studies/us_equities_panel/15_model_analysis:
-  # 此项输入由 us_equities_panel::06_linear 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by us_equities_panel::06_linear into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 12 (ValueError): Preview analysis selection is empty
   requires_stage: 06_linear
   # 15 声明了 EXECUTION_TIER 和 WORKSPACE，因此 research_preview_parameters 会将其路由到 preview 级别；
@@ -3580,10 +3659,12 @@ case_studies/us_equities_panel/15_model_analysis:
     PREVIEW_MAX_DIAGNOSTICS: 2
   timeout: 300
 case_studies/us_equities_panel/16_backtest:
-  # 此项输入由 us_equities_panel::06_linear 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by us_equities_panel::06_linear into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 8 (ValueError): The baseline requires complete validation predictions from one execution tier
   requires_stage: 06_linear
   # TOP_K 已移除：signal-to-position 映射网格来自 config/setup.yaml 中的 top_k_grid，不再是 notebook 参数。
@@ -3598,10 +3679,12 @@ case_studies/us_equities_panel/16_backtest:
     MAX_SYMBOLS: 45
   timeout: 600
 case_studies/us_equities_panel/17_portfolio_management:
-  # 此项输入由 us_equities_panel::16_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by us_equities_panel::16_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 7 (ValueError): Allocation requires complete finite equal-weight validation rows
   requires_stage: 16_backtest
   # TOP_N_PREDICTIONS 已改为 PREVIEW_MAX_BASELINE_ROWS。规范候选名单的长度由 setup.yaml 中的
@@ -3614,10 +3697,12 @@ case_studies/us_equities_panel/17_portfolio_management:
     MAX_SYMBOLS: 45
   timeout: 300
 case_studies/us_equities_panel/19_costs:
-  # 此项输入由 us_equities_panel::16_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by us_equities_panel::16_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 7 (ValueError): Cost analysis requires complete finite selection-eligible validation rows
   requires_stage: 16_backtest
   # TOP_N_COMBOS 已改为 PREVIEW_MAX_SOURCE_ROWS；成本网格不再完整运行，而是受 PREVIEW_MAX_COST_VALUES 限制。
@@ -3629,10 +3714,12 @@ case_studies/us_equities_panel/19_costs:
     MAX_SYMBOLS: 45
   timeout: 600
 case_studies/us_equities_panel/18_risk_management:
-  # 此项输入由 us_equities_panel::16_backtest 注册到同一工作区，而预置注册表中没有这些输入：tests/conftest.py
-  # 记录过一项测量结果，向 preview 根目录预置数据会挤占真实预测所在的覆盖组，因此这里声明阶段依赖，
-  # 而不移除该依赖 (ml4t/agent-workspace#1036)。按顺序完整运行即可满足依赖。2026-09-09 单独运行
-  # 此阶段复现了失败，错误如下：
+  # Its inputs are registered by us_equities_panel::16_backtest into this same workspace,
+  # and the seeded registry holds none of them: tests/conftest.py records that seeding
+  # the preview root was measured to starve the coverage group the real predictions land
+  # in, so the dependency is declared rather than removed.
+  # A full in-order run satisfies it. Reproduced 2026-09-09 by running this stage alone,
+  # which failed on:
   #   Cell 7 (ValueError): Risk overlays require complete finite selection-eligible validation rows
   requires_stage: 16_backtest
   # TOP_N_COMBOS 已改为 PREVIEW_MAX_SOURCE_ROWS，MAX_RISK_VARIANTS 已改为 PREVIEW_MAX_RISK_CONTROLS。
@@ -3704,9 +3791,10 @@ case_studies/us_firm_characteristics/05_linear:
   # [5, 10, 20, 50]，因此集中度 k 需要 2k 个互不重叠的标的：10、20、40 和 100。股票池宽度为 41 时，
   # 前三种集中度可实现，k=50 不可实现，因为两条各含 50 个标的的交易腿需要 101 个标的。
   #
-  # **因此，us_firm_characteristics 能实现所声明四种集中度中的三种。**第四种需要包含 101 个标的的股票池，
-  # fixture 原本能够提供：其折内验证产物包含 200 个实体；该结果是在 CI 实际 checkout 的 test-data 1ea74a26
-  # 上测得。股票池阶梯记录在 ml4t/agent-workspace#1075。
+  # **us_firm_characteristics therefore realizes three of the four concentrations it
+  # declares.** The fourth needs a 101-symbol universe, which the fixture could supply:
+  # its fold validation artifacts carry 200 entities, measured on test-data 1ea74a26,
+  # which is what CI checks out.
   #
   # 41 个标的的预计增量为 5.5 分钟，基于 08a_ipca 在 20 个标的下耗时 114.9s、且成本随行数增长的假设。
   # **实测显示没有增加成本：整个 job 从 359.32s 降至 344.23s。**按阶段比较 main (92ce81b2) 和本分支
@@ -3720,9 +3808,12 @@ case_studies/us_firm_characteristics/05_linear:
   # 阶段都开始运行，而此分支为它们全部声明了 41 个标的；所以下次运行对应的是另一项任务，不能沿用这些数值。
   # 保留这些测量，是因为它们能说明 08a_ipca 的变化方向，而非整个 job 的总耗时。
   #
-  # 形成该横截面的不只有回测链，模型阶段也会决定其宽度：`get_entry_schemes_for` 会根据 sweep 用于排名的
-  # 预测宽度筛选方案。因此，若只提高 11-14 而把模型阶段留在 5，就会让回测链处理模型输入从未生成的股票池，
-  # sweep 仍然不会注册结果。此案例研究此前正是这种状态，并由此触发了 #1075 修复的直接 polars 错误。
+  # The model stages carry it, not just the backtest chain. They are what bounds the
+  # ranked cross-section: `get_entry_schemes_for` filters against the width of the
+  # predictions a sweep ranks, so leaving these at 5 while raising 11-14 would repair the
+  # chain against a universe its inputs never produce, and the sweep would still register
+  # nothing. That is the state this case study was in, and the proximate polars error it
+  # produced is what was fixed.
   #
   # 04_evaluation 和 09_causal_dml 保持为 5：它们都不会向 11_backtest 排名所用的预测集合提供数据。05_linear
   # 从共享目录读取配置，而非从评估产物读取。
@@ -3732,10 +3823,12 @@ case_studies/us_firm_characteristics/05_linear:
   # 配置；但不适用于这里，因为 preview 缩减了网格，而且在所有测量过的案例研究中，gbm 都比线性阶段慢。
   # 此处的级别采用本文件其他已提高的条目所述的三分之一界线。
   parameters:
-  # 在 #560 移除 MAX_FOLDS/MAX_SYMBOLS 后恢复。该改动还保留了按这两个参数测得的超时设置，因此 preview
-  # 曾在按完整目录十五分之一规模估算的预算内拟合全部配置 (ml4t/agent-workspace#942)。一个折、五家公司是
-  # 冒烟测试：会执行每种配置，但不按完整规模运行。这里明确设置 `max_symbols`，不依赖
-  # tests/pm_helpers.py 中仅在整个映射为空时才触发的空字典回退。
+    # Restored after #560 removed MAX_FOLDS/MAX_SYMBOLS and left the timeout that had
+    # been measured against them, so this preview had been fitting the full declared
+    # catalog on a budget priced for a fifteenth of it. One
+    # fold and five firms is the smoke test: every configuration is exercised, none at
+    # scale. `max_symbols` is stated rather than left to the empty-dict fallback in
+    # tests/pm_helpers.py, which only fires when the whole mapping is empty.
     PREVIEW_REDUCTIONS:
       folds: [0]
       max_symbols: 41
@@ -3754,18 +3847,22 @@ case_studies/us_firm_characteristics/06_gbm:
   # 使用相同方式、在相同负载下测得：端到端耗时 172.9 s。保持 180 s。
   timeout: 180
 case_studies/us_firm_characteristics/07_tabular_dl:
-  # setup.yaml 将 modeling.tabular_dl.device 固定为 cuda，而 resolve_torch_device 仍会拒绝静默将显式设备
-  # 降级。变化之处在于 notebook 现在接收 DEVICE 参数，因此 CPU 降级是由调用方明确请求，而非自动替换；
-  # 请求其他设备的运行必须使用独立 population (ml4t/agent-workspace#1064)。2026-09-08 使用下方
-  # `max_symbols: 20`，在四核 (`taskset -c 0-3`)、隐藏 CUDA 的环境中对 test-data 2c068b5a 测得 18.3 s。
-  # 从 5 个标的扩大到 20 个只增加 0.6 s，因为价格面板只有 12 个标的，拟合耗时主要来自固定开销。
-  # 此工作站上的四个专用核心只能近似四核 runner，并非同一台机器，因此预算保持 300，留出余量而不紧贴
-  # 实测值。应根据首批通过的 `cs-us_firm_characteristics` 运行重新校准。
-  # vram_gb：nb-run 启动任务前所需的可用 VRAM。2026-10-16 在 RTX 3090 上使用
-  # torch.cuda.max_memory_allocated 测量：针对本案例研究自身股票池宽度，运行注册配置中规模最大的
-  # preset 的三个优化器步；该形状与规范运行的训练形状一致：tabm_l、hidden 256、16 个成员、batch
-  # 4096，峰值为 0.80 GiB。内存主要由激活值占用，因此八个案例研究的峰值差异都不超过 0.01 GiB，
-  # 与各自特征数无关。声明值是在该峰值上加上 CUDA 上下文和分配器碎片预留后向上取整的结果。
+  # setup.yaml pins modeling.tabular_dl.device: cuda, and resolve_torch_device still refuses to
+  # silently downgrade an explicit device. What changed is that the notebook now takes a DEVICE
+  # parameter, so the downgrade is requested rather than substituted, and a run that requests one
+  # must name its own population. 18.3 s at the `max_symbols: 20`
+  # below, measured 2026-09-08 on four cores (`taskset -c 0-3`) with CUDA hidden, against
+  # test-data 2c068b5a. Widening it from 5 cost 0.6 s, because the price panel is 12 and the
+  # fit is dominated by fixed cost at either width. Four dedicated cores here approximate a
+  # four-core runner rather than equal one, so 300 keeps room rather than tracking the
+  # measurement. Re-base on the first green `cs-us_firm_characteristics` runs.
+  # vram_gb: free VRAM this run needs before nb-run lets it start. Measured 2026-10-16 on the
+  # RTX 3090 with torch.cuda.max_memory_allocated over three optimizer steps of the widest
+  # registered preset at this case study's own width, which is the shape the canonical run
+  # trains: tabm_l at hidden 256, 16 members, batch 4096 peaked at 0.80 GiB. The activations
+  # dominate, so the peak is within 0.01 GiB across all eight case studies whatever their
+  # feature count. Declared value is that peak plus the CUDA context and allocator
+  # fragmentation, rounded up.
   vram_gb: 3
   parameters:
     DEVICE: cpu
@@ -3785,13 +3882,11 @@ case_studies/us_firm_characteristics/07_tabular_dl:
     # `_resolve_model_request_from_materialized` 会在 `_resolve_tabm_config` 加载已修改的 preset 后写入配置。
     # 此条目早期版本请求 50 个 epoch、每 25 个 epoch 保存一次；它会以 25 倍训练量换来相同的两个检查点。
     #
-    # 该阶段现在会实际运行，因此 41 是一个关键数值。设为 5 时，预测的横截面小于 backtest.sweep.top_k_grid
-    # [5, 10, 20, 50] 中的每个 k，11_backtest 会拒绝整个 sweep：long-short 的 k=5 至少需要 10 个可交易标的。
-    #
-    # #855 根据 08a-08d 声明 20 个标的、且价格面板最多只有 12 个标的，将此项设为 20
-    # (ml4t/agent-workspace#1064)。但此分支同时调整了两端：08a-08d 在此提高到 41，11_backtest 的面板也
-    # 随之提高到 41，因此 20 会让模型链中仅此一阶段窄于排序它的后续链条——也就是此分支原本要修复、
-    # 却在单个条目处重新引入的缺陷。
+    # #855 set this to 20 on the reasoning that 20 is what 08a-08d declare and that the
+    # price panel caps it at 12. Both halves move on this
+    # branch: 08a-08d are raised to 41 here, and 11_backtest's panel goes to 41 with them,
+    # so 20 would now be the one model stage narrower than the chain that ranks it - the
+    # defect this branch exists to remove, reintroduced at a single entry.
     PREVIEW_REDUCTIONS:
       folds: [0, 1]
       max_symbols: 41
@@ -3830,11 +3925,14 @@ case_studies/us_firm_characteristics/08a_ipca:
       max_symbols: 41
   timeout: 300
 case_studies/us_firm_characteristics/08b_conditional_autoencoder:
-  # 此项在 CI 中使用 CPU 运行 (ml4t/agent-workspace#1064)：notebook 接收 DEVICE 参数，任何使用非声明设备的运行
-  # 都必须指定自己的 population。2026-09-07 使用四核 (`taskset -c 0-3`)、隐藏 CUDA，并基于 test-data 2c068b5a
-  # 测得。此工作站上的四个专用核心只能近似四核 runner，并非同一台机器，因此下方预算留有余量，而不是紧贴
-  # 实测秒数。应根据首批通过的 `cs-us_firm_characteristics` 运行重新校准；本文件其他百分比也以这些运行作依据。
-  # 15.5 s。
+  # Runs on the CPU in CI: the notebook takes a DEVICE parameter and
+  # a run on any device other than the declared one must name its own population. Measured
+  # 2026-09-07 on four cores (`taskset -c 0-3`) with CUDA hidden, against test-data 2c068b5a.
+  # Four dedicated cores on this workstation approximate a four-core runner rather than equal
+  # one, so the budgets below carry room rather than tracking the seconds. Re-base them on the
+  # first green `cs-us_firm_characteristics` runs, which is where the percentages elsewhere in
+  # this file come from.
+  # 15.5 s.
   parameters:
     DEVICE: cpu
     POPULATION_NAME: us_firm_characteristics-cae-preview
@@ -3843,12 +3941,15 @@ case_studies/us_firm_characteristics/08b_conditional_autoencoder:
       max_symbols: 41
   timeout: 300
 case_studies/us_firm_characteristics/08c_stochastic_discount_factor:
-  # 此项在 CI 中使用 CPU 运行 (ml4t/agent-workspace#1064)：notebook 接收 DEVICE 参数，任何使用非声明设备的运行
-  # 都必须指定自己的 population。2026-09-07 使用四核 (`taskset -c 0-3`)、隐藏 CUDA，并基于 test-data 2c068b5a
-  # 测得。此工作站上的四个专用核心只能近似四核 runner，并非同一台机器，因此下方预算留有余量，而不是紧贴
-  # 实测秒数。应根据首批通过的 `cs-us_firm_characteristics` 运行重新校准；本文件其他百分比也以这些运行作依据。
-  # 140.7 s，是四个模型中耗时最长的。将预算设为 600 而非 300，是因为对此唯一在此处缩减阶段预算、
-  # 而非使用 preset_patches.py 缩减的成员来说，2 倍余量不足。
+  # Runs on the CPU in CI: the notebook takes a DEVICE parameter and
+  # a run on any device other than the declared one must name its own population. Measured
+  # 2026-09-07 on four cores (`taskset -c 0-3`) with CUDA hidden, against test-data 2c068b5a.
+  # Four dedicated cores on this workstation approximate a four-core runner rather than equal
+  # one, so the budgets below carry room rather than tracking the seconds. Re-base them on the
+  # first green `cs-us_firm_characteristics` runs, which is where the percentages elsewhere in
+  # this file come from.
+  # 140.7 s, the slowest of the four. 600 rather than 300: 2x is thin for the one member whose
+  # phase budgets are reduced here rather than by preset_patches.py.
   parameters:
     DEVICE: cpu
     POPULATION_NAME: us_firm_characteristics-sdf-preview
@@ -3864,11 +3965,14 @@ case_studies/us_firm_characteristics/08c_stochastic_discount_factor:
       n_epochs_unc: 2
   timeout: 600
 case_studies/us_firm_characteristics/08d_supervised_autoencoder:
-  # 此项在 CI 中使用 CPU 运行 (ml4t/agent-workspace#1064)：notebook 接收 DEVICE 参数，任何使用非声明设备的运行
-  # 都必须指定自己的 population。2026-09-07 使用四核 (`taskset -c 0-3`)、隐藏 CUDA，并基于 test-data 2c068b5a
-  # 测得。此工作站上的四个专用核心只能近似四核 runner，并非同一台机器，因此下方预算留有余量，而不是紧贴
-  # 实测秒数。应根据首批通过的 `cs-us_firm_characteristics` 运行重新校准；本文件其他百分比也以这些运行作依据。
-  # 23.0 s。
+  # Runs on the CPU in CI: the notebook takes a DEVICE parameter and
+  # a run on any device other than the declared one must name its own population. Measured
+  # 2026-09-07 on four cores (`taskset -c 0-3`) with CUDA hidden, against test-data 2c068b5a.
+  # Four dedicated cores on this workstation approximate a four-core runner rather than equal
+  # one, so the budgets below carry room rather than tracking the seconds. Re-base them on the
+  # first green `cs-us_firm_characteristics` runs, which is where the percentages elsewhere in
+  # this file come from.
+  # 23.0 s.
   parameters:
     DEVICE: cpu
     POPULATION_NAME: us_firm_characteristics-sae-preview
@@ -3902,34 +4006,43 @@ case_studies/us_firm_characteristics/11_backtest:
     - id: fwd_ret_1m
       parameters:
         LABEL: fwd_ret_1m
-        # sweep 的入场方案来自 backtest.sweep.top_k_grid，该案例研究的每个标签均声明 [5, 10, 20, 50]。
-        # `get_entry_schemes_for` 会在 k >= n_assets 时丢弃方案 (即持有整个股票池，等同于等权基准)，若为
-        # long-short，也会在 2k > n_assets 时丢弃，因为多空两腿必须互不重叠。因此，最小的声明方案需要 10 个
-        # 标的；MAX_SYMBOLS 为 5 时，网格中所有方案都会被筛掉：sweep 运行一个 19 x 0 网格，不注册结果，
-        # 第 3 节读取到的注册表为空 (ml4t/agent-workspace#1075)。12 个标的可实现 ew_top5，与
-        # 12_portfolio_management 相同，因此两个 notebook 会对相同股票池执行 sweep。
+        # The sweep's entry schemes come from backtest.sweep.top_k_grid, which for every
+        # us_firm_characteristics label is [5, 10, 20, 50]. `get_entry_schemes_for` drops a
+        # scheme when k >= n_assets (that is the whole universe, i.e. the equal-weight
+        # benchmark) and, long-short, when 2k > n_assets, because the two legs must be
+        # disjoint. So the smallest declared scheme needs ten symbols, and at MAX_SYMBOLS: 5
+        # every member of the grid was filtered out: the sweep ran a 19 x 0 grid, registered
+        # nothing, and section 3 read an empty registry. Twelve
+        # admits ew_top5 and matches 12_portfolio_management, so the two notebooks sweep the
+        # same universe.
         MAX_SYMBOLS: 41
         TOP_K: 2
     - id: fwd_class_1m
       parameters:
         LABEL: fwd_class_1m
-        # sweep 的入场方案来自 backtest.sweep.top_k_grid，该案例研究的每个标签均声明 [5, 10, 20, 50]。
-        # `get_entry_schemes_for` 会在 k >= n_assets 时丢弃方案 (即持有整个股票池，等同于等权基准)，若为
-        # long-short，也会在 2k > n_assets 时丢弃，因为多空两腿必须互不重叠。因此，最小的声明方案需要 10 个
-        # 标的；MAX_SYMBOLS 为 5 时，网格中所有方案都会被筛掉：sweep 运行一个 19 x 0 网格，不注册结果，
-        # 第 3 节读取到的注册表为空 (ml4t/agent-workspace#1075)。12 个标的可实现 ew_top5，与
-        # 12_portfolio_management 相同，因此两个 notebook 会对相同股票池执行 sweep。
+        # The sweep's entry schemes come from backtest.sweep.top_k_grid, which for every
+        # us_firm_characteristics label is [5, 10, 20, 50]. `get_entry_schemes_for` drops a
+        # scheme when k >= n_assets (that is the whole universe, i.e. the equal-weight
+        # benchmark) and, long-short, when 2k > n_assets, because the two legs must be
+        # disjoint. So the smallest declared scheme needs ten symbols, and at MAX_SYMBOLS: 5
+        # every member of the grid was filtered out: the sweep ran a 19 x 0 grid, registered
+        # nothing, and section 3 read an empty registry. Twelve
+        # admits ew_top5 and matches 12_portfolio_management, so the two notebooks sweep the
+        # same universe.
         MAX_SYMBOLS: 41
         TOP_K: 2
     - id: fwd_ret_1m_win
       parameters:
         LABEL: fwd_ret_1m_win
-        # sweep 的入场方案来自 backtest.sweep.top_k_grid，该案例研究的每个标签均声明 [5, 10, 20, 50]。
-        # `get_entry_schemes_for` 会在 k >= n_assets 时丢弃方案 (即持有整个股票池，等同于等权基准)，若为
-        # long-short，也会在 2k > n_assets 时丢弃，因为多空两腿必须互不重叠。因此，最小的声明方案需要 10 个
-        # 标的；MAX_SYMBOLS 为 5 时，网格中所有方案都会被筛掉：sweep 运行一个 19 x 0 网格，不注册结果，
-        # 第 3 节读取到的注册表为空 (ml4t/agent-workspace#1075)。12 个标的可实现 ew_top5，与
-        # 12_portfolio_management 相同，因此两个 notebook 会对相同股票池执行 sweep。
+        # The sweep's entry schemes come from backtest.sweep.top_k_grid, which for every
+        # us_firm_characteristics label is [5, 10, 20, 50]. `get_entry_schemes_for` drops a
+        # scheme when k >= n_assets (that is the whole universe, i.e. the equal-weight
+        # benchmark) and, long-short, when 2k > n_assets, because the two legs must be
+        # disjoint. So the smallest declared scheme needs ten symbols, and at MAX_SYMBOLS: 5
+        # every member of the grid was filtered out: the sweep ran a 19 x 0 grid, registered
+        # nothing, and section 3 read an empty registry. Twelve
+        # admits ew_top5 and matches 12_portfolio_management, so the two notebooks sweep the
+        # same universe.
         MAX_SYMBOLS: 41
         TOP_K: 2
   timeout: 300

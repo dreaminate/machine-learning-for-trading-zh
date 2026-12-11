@@ -100,6 +100,45 @@ uv run python 17_portfolio_construction/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "17_portfolio_construction"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [协方差矩阵、估计及其失效原因](https://ml4trading.io/primer/covariance-matrices-estimation-and-why-they-break/)
+- [特征值、特征向量与协方差几何](https://ml4trading.io/primer/eigenvalues-eigenvectors-and-the-geometry-of-covariance/)
+- [Sharpe 比率的定义、年化与估计噪声](https://ml4trading.io/primer/sharpe-ratio-definition-annualization-and-estimation-noise/)
+- [偏差与方差的权衡](https://ml4trading.io/primer/the-bias-variance-tradeoff/)
+- [交易成本：价差、滑点与市场冲击](https://ml4trading.io/primer/trading-costs-spread-slippage-and-market-impact/)
+- [已实现波动率、隐含波动率与波动聚集](https://ml4trading.io/primer/volatility-realized-implied-and-why-it-clusters/)
+
+**进阶**
+
+- [CAPM、APT 与 Fama–French：从 beta 到多因子定价](https://ml4trading.io/primer/capm-apt-and-fama-french-from-beta-to-multifactor-pricing/)
+- [组合配置中的协方差收缩](https://ml4trading.io/primer/covariance-shrinkage-for-portfolio-allocation/)
+- [估计误差与 Markowitz 诅咒](https://ml4trading.io/primer/estimation-error-and-the-markowitz-curse/)
+- [金融市场中的干扰、溢出与 SUTVA 违反](https://ml4trading.io/primer/interference-spillovers-and-sutva-violations-in-financial-markets/)
+- [多资产组合的 Kelly 准则与部分 Kelly](https://ml4trading.io/primer/kelly-criterion-and-fractional-kelly-for-multi-asset-portfolios/)
+- [将预测转化为持仓的组合构建](https://ml4trading.io/primer/portfolio-construction-as-the-translation-layer/)
+- [正则化几何：Ridge、LASSO 与 Elastic Net 的工作原理](https://ml4trading.io/primer/regularization-geometry-how-ridge-lasso-and-elastic-net-actually-work/)
+
+**高级**
+
+- [Black–Litterman 与基于观点的资产配置](https://ml4trading.io/primer/black-litterman-and-views-based-allocation/)
+- [因子模拟组合](https://ml4trading.io/primer/factor-mimicking-portfolios/)
+- [参数不确定性下的对冲](https://ml4trading.io/primer/hedging-under-parameter-uncertainty/)
+- [层次风险平价：聚类、准对角化与递归二分](https://ml4trading.io/primer/hierarchical-risk-parity-clustering-quasi-diagonalization-and-recursive-bisection/)
+- [金融 PCA 的随机矩阵理论](https://ml4trading.io/primer/random-matrix-theory-for-pca-in-finance/)
+- [风险贡献、风险平价与资本权重的误导](https://ml4trading.io/primer/risk-contribution-risk-parity-and-why-capital-weights-mislead/)
+- [自相关及非正态收益下的 Sharpe 比率](https://ml4trading.io/primer/sharpe-ratio-under-autocorrelation-and-non-normal-returns/)
+- [统计金融网络与过滤相关图](https://ml4trading.io/primer/statistical-financial-networks-and-filtered-correlation-graphs/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

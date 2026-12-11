@@ -1,11 +1,29 @@
-"""价格面板比预测结果窄时，应报告此情况，而非采取行动。
+"""A price panel narrower than the predictions is reported, not acted on.
 
-ml4t/agent-workspace#911。向量化路径会基于预测数据帧中的 `gross_ret = weight *
-y_true` 计算毛收益，而 `prices` 仅用于读取再平衡日历——无论面板包含哪些标的，决策日期集合都相同。因此，将 `MAX_SYMBOLS` 调低进行预览时，实际上仍执行了生产扫描，而且每次回测的成本也与生产运行相同。在 us_firm_characteristics/11_backtest 上的测量显示：300 个标的与 3,708 个标的下各运行 32 次回测，所有列在小数点后六位均一致。
+The vectorized path computes `gross_ret = weight *
+y_true` from the predictions frame and reads `prices` only for the rebalance
+calendar - the same set of decision dates whichever symbols are in the panel. So
+a preview taken at a reduced `MAX_SYMBOLS` was the production sweep at the
+production cost per backtest: measured on us_firm_characteristics/11_backtest,
+32 backtests at 300 symbols and at 3,708 agreed in every column to six decimals.
 
-在运行器中对此采取的两种做法都不正确，而且两种都曾尝试过。未经请求就将预测收窄到价格面板，会导致交易总体决定投资组合，却未纳入回测身份；调用方会在本模块接手运行前计算规格哈希，因此缩减后的预览会读取全总体的结果。拒绝运行则会阻止一种有效配置的预览：CI 的 `us_firm_characteristics` 夹具使用 5 标的价格面板和 20 标的预测结果，拒绝此配置会导致四个笔记本失败。
+Two ways of acting on it inside the runner are wrong, and each was tried.
+Narrowing the predictions to the panel unasked makes the traded universe decide
+the portfolio without entering the backtest identity - the caller hashes its
+specification before this module sees the run, so a reduced preview would be
+served the full-universe result. Refusing the run stops a preview that is
+legitimately configured this way: the CI `us_firm_characteristics` fixture holds
+a 5-symbol panel against 20-symbol predictions, and refusing took four notebooks
+down.
 
-解决方式是让调用方在计算哈希前声明实际交易的总体。`traded_universe_declaration` 根据面板构建该声明，`build_backtest_spec(traded_universe=...)` 将其写入 `strategy.signal` 并整体纳入哈希；`apply_traded_universe` 会在运行器中读取声明、检查面板是否符合要求，并据此收窄预测结果。若调用方没有声明任何总体，则所有行为都保持原样，因此已登记回测仍使用原有身份。下方前两组测试分别固定验证这两方面。
+What closes it is the caller declaring the universe it trades, before it hashes.
+`traded_universe_declaration` builds that declaration from the panel and
+`build_backtest_spec(traded_universe=...)` puts it in `strategy.signal`, which is
+hashed whole; `apply_traded_universe` reads it back in the runner, checks the
+panel against it, and narrows the predictions to it. A caller that declares
+nothing gets the old behaviour in every respect, which is what leaves every
+registered backtest at the identity it was written under - the first two groups
+of tests below hold both halves of that.
 """
 
 from __future__ import annotations
@@ -398,11 +416,11 @@ def test_the_reduced_and_the_full_run_now_disagree(monkeypatch) -> None:
 
     full_ret = full.daily_returns["daily_return"].to_list()
     reduced_ret = reduced.daily_returns["daily_return"].to_list()
-# A/B 的 y_true 为 0.1/0.2，C/D 的 y_true 为 0.3/0.4，因此两个投资组合的结果不可能相同。
+    # A/B 的 y_true 为 0.1/0.2，C/D 的 y_true 为 0.3/0.4，因此两个投资组合的结果不可能相同。
     assert full_ret != reduced_ret, (full_ret, reduced_ret)
     assert sorted(full.weights["symbol"].to_list()) == ["A", "B"]
     assert sorted(reduced.weights["symbol"].to_list()) == ["C", "D"]
-# `register=False` 不会返回哈希，因此身份检查针对的是构建两次运行所用的规格；调用方也会先对同一组规格计算哈希，再决定是否跳过运行。
+    # `register=False` 不会返回哈希，因此身份检查针对的是构建两次运行所用的规格；调用方也会先对同一组规格计算哈希，再决定是否跳过运行。
     from case_studies.utils.registry.specs import backtest_hash_from_parts
 
     assert backtest_hash_from_parts("pred1", SPEC) != backtest_hash_from_parts(
@@ -532,7 +550,13 @@ def test_the_refusal_runs_after_papermill_injects_its_overrides() -> None:
     )
 
 
-    # `ensure_backtest_spec` 会规范化从前一阶段传入的规格，而非重新构建规格；且它没有 `traded_universe` 参数。因此，走该路径缩减面板的 21 个调用点——所有 `*_holdout_backtest`，以及多个案例研究中的 `16_risk_management` 和 `17_costs`——都没有声明交易总体，缩减情况未能进入 `backtest_hash`（ml4t/agent-workspace#1119）。下方四项测试与上方 `build_backtest_spec` 组测试验证相同的两方面：声明应有独立身份；未声明时则应与参数引入前逐字节相同。
+# `ensure_backtest_spec` normalizes a spec carried forward from an earlier stage rather than
+# building one, and it had no `traded_universe` parameter, so the 21 call sites that reduce a
+# panel on that path - every `*_holdout_backtest`, plus `16_risk_management` and `17_costs`
+# across several case studies - had a reduction that reached `backtest_hash` through nothing.
+# The four tests below hold the same two halves the
+# `build_backtest_spec` group above holds: a declaration gets its own identity, and no
+# declaration is byte-identical to before the parameter existed.
 
 
 def _ensure_kwargs() -> dict:

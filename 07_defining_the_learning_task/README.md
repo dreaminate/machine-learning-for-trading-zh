@@ -92,6 +92,39 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "07_defining_the_learning_ta
 > 内存：`02_preprocessing_pipeline` 峰值约为 12 GB RSS，建议系统内存至少 24 GB。
 > 运行时间：`08_causal_sanity_checks` 约需 6 分钟（对多个特征和预测期进行 200 次置换，构造零分布）。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [因果、混杂与看似有效信号的误导](https://ml4trading.io/primer/causality-confounding-and-why-good-signals-can-be-misleading/)
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+- [动量与均值回归](https://ml4trading.io/primer/momentum-and-mean-reversion/)
+- [多重检验与研究者陷阱](https://ml4trading.io/primer/multiple-testing-and-the-researchers-trap/)
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+- [简单收益与对数收益](https://ml4trading.io/primer/simple-returns-vs-log-returns/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+- [交易成本：价差、滑点与市场冲击](https://ml4trading.io/primer/trading-costs-spread-slippage-and-market-impact/)
+- [已实现波动率、隐含波动率与波动聚集](https://ml4trading.io/primer/volatility-realized-implied-and-why-it-clusters/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+**进阶**
+
+- [相关数据的区块 bootstrap 与置换检验](https://ml4trading.io/primer/block-bootstrap-and-permutation-testing-for-dependent-data/)
+- [文本信号的覆盖率评估与事件时间对齐](https://ml4trading.io/primer/coverage-aware-evaluation-and-event-time-alignment-for-text-signals/)
+- [从信息系数到信息比率](https://ml4trading.io/primer/from-information-coefficient-to-information-ratio/)
+- [HAC 标准误与稳健推断](https://ml4trading.io/primer/hac-standard-errors-and-robust-inference/)
+- [标签重叠：有效样本为何少于表面数量](https://ml4trading.io/primer/label-overlap-why-your-sample-is-smaller-than-you-think/)
+- [因子研究中的多重检验与搜索代价](https://ml4trading.io/primer/multiple-testing-in-factor-research-the-search-tax-on-discovery/)
+- [多重检验、复现与因子动物园](https://ml4trading.io/primer/multiple-testing-replication-and-the-factor-zoo-after-the-replication-wars/)
+- [解读信息系数：稳定性、ICIR 与期限衰减](https://ml4trading.io/primer/reading-the-information-coefficient-stability-icir-and-horizon-decay/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

@@ -1,24 +1,50 @@
-"""XBRL 基本面面板的日期不得早于该数据的申报日期。
+"""The XBRL fundamentals panel must not date a value before it was filed.
 
-`xbrl_download.py` 按（cik，财年季度）生成一行，并通过多次 SEC Frames 调用填充数据。Frames 会为每个事实返回该报告期*最新*申报中的内容，
-因此同一季度的事实可能来自多份申报：资产负债表来自按时提交的原始报告，利润表则可能来自之后重新列报该数据的比较报告。
+`xbrl_download.py` builds one row per (cik, fiscal quarter) and fills it from
+several SEC Frames calls. Frames returns each fact as it appears in the *latest*
+filing reporting that period, so a quarter's facts arrive from more than one
+filing: the balance sheet from the timely original, the income statement from a
+later comparative that re-reports it.
 
-这些测试用于防止一类缺陷（读者于 2026-10-10 报告）：行日期取最先遇到的 accession，而非最后一个。这会把重述后的数值标在原始申报日期下，
-形成 lookahead；而相关笔记本的主题正是 point-in-time 正确性。对默认的 20 个 CIK 测量后发现，118 组配对事实中有 109 组来自不同申报，
-且更新后的申报时间最多晚了十二个月。
+The bug these tests exist to prevent (reported by a reader, 2026-10-10) is the
+row being dated by the *first* accession seen rather than the last. That
+publishes a restated number under the original filing's date - lookahead, in a
+notebook whose subject is point-in-time correctness. Measured over the default
+20 CIKs: 109 of 118 paired facts came from a different filing, all of them filed
+later, by up to twelve months.
 
-第二类缺陷是只读取 `filings.recent`。Submissions 会将大型申报者的旧申报分页放在 `filings.files` 中，因此默认 2022-2024 网格需要的 312 个 accession
-中，有 53 个无法通过读取 `recent` 发现；它们进入面板时 `announcement_date` 为空，随后又被 as-of 查询静默丢弃。
+The second bug is `filings.recent` being read alone. Submissions pages a large
+filer's older filings into `filings.files`, so 53 of the 312 accessions the
+default 2022-2024 grid needs are invisible to a reader of `recent` - which
+reaches the panel as a null `announcement_date` and a row the as-of query drops
+without saying so.
+
+The third (reported by a reader, 2026-12) is a fact from a filing that is not a
+financial statement. A proxy statement's pay-versus-performance table tags
+NetIncomeLoss, and when it is the latest filing to report a period, Frames
+returns its value - measured 1000x off the 10-K's for some filers. A fact from
+a filing without financial statements must not reach the panel, and must not
+date it.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
+import sys
 
 import polars as pl
+import pytest
 
 downloader = importlib.import_module("data.equities.fundamentals.xbrl_download")
+
+
+def _filings(dates: dict[str, str], forms: dict[str, str] | None = None) -> pl.DataFrame:
+    """What `_load_filings` returns: every accession is a 10-Q unless named."""
+    forms = forms or {}
+    return downloader._filings_frame(
+        list(dates), list(dates.values()), [forms.get(a, "10-Q") for a in dates]
+    )
 
 
 def _panel(accessions: list[str]) -> pl.DataFrame:
@@ -38,13 +64,9 @@ def test_a_row_is_dated_by_its_latest_fact(tmp_path):
     """先提交的资产负债表不能决定之后被重述的营收数据的日期。"""
     original = "0000320193-24-000123"
     comparative = "0000320193-25-000456"
-    downloader._save_cached_filing_dates(
-        tmp_path,
-        320193,
-        {original: "2024-11-01", comparative: "2025-10-31"},
-    )
+    filings = _filings({original: "2024-11-01", comparative: "2025-10-31"})
 
-    dated = downloader._add_filing_dates(_panel([original, comparative]), tmp_path)
+    dated = downloader._add_filing_dates(_panel([original, comparative]), filings)
 
     assert dated.height == 1, "the row must survive dating"
     assert dated["filing_date"][0] == "2025-10-31", (
@@ -58,21 +80,19 @@ def test_a_row_is_dated_by_its_latest_fact(tmp_path):
 def test_the_latest_fact_wins_whatever_order_the_frames_arrive_in(tmp_path):
     """日期判定不能取决于 Frames 循环先处理哪个概念。"""
     early, late = "0000320193-24-000001", "0000320193-25-000002"
-    downloader._save_cached_filing_dates(
-        tmp_path, 320193, {early: "2024-11-01", late: "2025-10-31"}
-    )
+    filings = _filings({early: "2024-11-01", late: "2025-10-31"})
 
-    forwards = downloader._add_filing_dates(_panel([early, late]), tmp_path)
-    backwards = downloader._add_filing_dates(_panel([late, early]), tmp_path)
+    forwards = downloader._add_filing_dates(_panel([early, late]), filings)
+    backwards = downloader._add_filing_dates(_panel([late, early]), filings)
 
     assert forwards["filing_date"][0] == backwards["filing_date"][0] == "2025-10-31"
 
 
 def test_an_unresolvable_accession_keeps_provenance_and_nulls_the_date(tmp_path):
     """若某行的申报日期无法解析，应明确表示未知，而不是猜测。"""
-    downloader._save_cached_filing_dates(tmp_path, 320193, {"0000000000-00-000000": "2024-01-01"})
+    filings = _filings({"0000000000-00-000000": "2024-01-01"})
 
-    dated = downloader._add_filing_dates(_panel(["0000320193-24-999999"]), tmp_path)
+    dated = downloader._add_filing_dates(_panel(["0000320193-24-999999"]), filings)
 
     assert dated["filing_date"][0] is None, "an unresolved accession must not invent a date"
     assert dated["accession"][0] == "0000320193-24-999999", (
@@ -87,6 +107,7 @@ def test_filing_dates_read_the_paged_submissions_documents(monkeypatch):
             "recent": {
                 "accessionNumber": ["0000320193-25-000456"],
                 "filingDate": ["2025-10-31"],
+                "form": ["10-K"],
             },
             "files": [{"name": "CIK0000320193-submissions-001.json"}],
         }
@@ -94,6 +115,7 @@ def test_filing_dates_read_the_paged_submissions_documents(monkeypatch):
     paged = {
         "accessionNumber": ["0000320193-24-000123"],
         "filingDate": ["2024-11-01"],
+        "form": ["DEF 14A"],
     }
 
     class _Response:
@@ -110,12 +132,17 @@ def test_filing_dates_read_the_paged_submissions_documents(monkeypatch):
     monkeypatch.setattr(downloader.requests, "get", fake_get)
     monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
 
-    mapping = downloader._fetch_filing_dates(320193)
+    filings = downloader._fetch_filings(320193)
+    mapping = dict(zip(filings["accession"], filings["filing_date"], strict=True))
+    forms = dict(zip(filings["accession"], filings["form"], strict=True))
 
     assert mapping["0000320193-25-000456"] == "2025-10-31", "the recent block must still be read"
     assert mapping["0000320193-24-000123"] == "2024-11-01", (
         "the paged document was skipped: older accessions resolve to no filing date, "
         "and the panel drops those rows silently"
+    )
+    assert forms == {"0000320193-25-000456": "10-K", "0000320193-24-000123": "DEF 14A"}, (
+        "each accession must keep its own form, or the statement filter judges nothing"
     )
 
 
@@ -132,10 +159,10 @@ def test_a_partly_resolved_row_is_not_dated_by_the_filing_that_did_resolve(tmp_p
     """
     original = "0000320193-24-000123"
     comparative = "0000320193-25-000456"
-    # 只有原始申报日期能够解析。
-    downloader._save_cached_filing_dates(tmp_path, 320193, {original: "2024-11-01"})
+    # Only the original resolves.
+    filings = _filings({original: "2024-11-01"})
 
-    dated = downloader._add_filing_dates(_panel([original, comparative]), tmp_path)
+    dated = downloader._add_filing_dates(_panel([original, comparative]), filings)
 
     assert dated["filing_date"][0] is None, (
         "dated 2024-11-01 while carrying a value from a 2025 filing: a row whose "
@@ -144,3 +171,193 @@ def test_a_partly_resolved_row_is_not_dated_by_the_filing_that_did_resolve(tmp_p
     assert dated["accession"][0] in {original, comparative}, (
         "the row must still record provenance even when it cannot be dated"
     )
+
+
+def _frames(monkeypatch, facts: dict[tuple[str, str], list[dict]]) -> None:
+    """Stub the Frames API: (concept, period) -> the records Frames returns."""
+    monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(
+        downloader,
+        "_fetch_xbrl_frame",
+        lambda _taxonomy, concept, _unit, period, _verbose=False: facts.get((concept, period), []),
+    )
+
+
+def test_a_fact_from_a_proxy_statement_is_dropped_and_does_not_date_the_row(monkeypatch):
+    """A DEF 14A's NetIncomeLoss 1000x off the 10-K's must not reach the panel."""
+    ten_k, proxy = "0001401564-23-000010", "0001401564-25-000099"
+    _frames(
+        monkeypatch,
+        {
+            ("Assets", "CY2022Q4I"): [
+                {"cik": 1401564, "entityName": "X", "end": "2022-12-31", "accn": ten_k, "val": 5e9}
+            ],
+            ("NetIncomeLoss", "CY2022Q4"): [
+                {"cik": 1401564, "entityName": "X", "end": "2022-12-31", "accn": proxy, "val": 4e11}
+            ],
+        },
+    )
+    filings = _filings(
+        {ten_k: "2023-02-20", proxy: "2025-04-30"}, forms={ten_k: "10-K", proxy: "DEF 14A"}
+    )
+
+    raw = downloader._build_fundamentals({1401564}, ["Assets"], ["NetIncomeLoss"], [2022])
+    kept, no_statements, unknown = downloader._drop_non_statement_facts(raw, filings)
+    dated = downloader._add_filing_dates(kept, filings)
+
+    assert (no_statements, unknown) == (1, 0)
+    assert dated["netincomeloss"][0] is None, "the proxy statement's value reached the panel"
+    assert dated["assets"][0] == 5e9, "the 10-K's own fact must survive"
+    assert dated["filing_date"][0] == "2023-02-20", (
+        "dated by the proxy statement: the 10-K's balance sheet would be held back two years"
+    )
+    assert not [c for c in dated.columns if c.endswith(downloader.ACCN_SUFFIX)]
+
+
+@pytest.mark.parametrize("form", ["10-K/A", "8-K"])
+def test_a_filing_that_carries_statements_is_kept(monkeypatch, form):
+    """A 10-K/A restates the statements and an 8-K carries recast ones.
+
+    Dropping either nulls a correct value: the eight 8-K facts in the default
+    2022-2024 panel (KO and MSFT segment recasts) all equal the 10-K's.
+    """
+    amendment = "0000320193-24-000200"
+    _frames(
+        monkeypatch,
+        {
+            ("Assets", "CY2023Q4I"): [
+                {
+                    "cik": 320193,
+                    "entityName": "A",
+                    "end": "2023-12-30",
+                    "accn": amendment,
+                    "val": 1.0,
+                }
+            ]
+        },
+    )
+    filings = _filings({amendment: "2024-06-01"}, forms={amendment: form})
+
+    raw = downloader._build_fundamentals({320193}, ["Assets"], [], [2023])
+    kept, no_statements, unknown = downloader._drop_non_statement_facts(raw, filings)
+
+    assert (no_statements, unknown) == (0, 0)
+    assert kept["assets"][0] == 1.0
+
+
+def test_a_cache_written_before_forms_were_recorded_is_fetched_again(tmp_path, monkeypatch):
+    """An old cache has no `form`, so every fact would pass the filter unjudged."""
+    pl.DataFrame({"accession": ["a"], "filing_date": ["2024-01-01"]}).write_parquet(
+        tmp_path / "CIK320193.parquet"
+    )
+    fetched = _filings({"a": "2024-01-01"}, forms={"a": "DEF 14A"})
+    monkeypatch.setattr(downloader, "_fetch_filings", lambda _cik: fetched)
+    monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
+
+    filings = downloader._load_filings({320193: {"a"}}, tmp_path)
+
+    assert filings["form"].to_list() == ["DEF 14A"]
+    assert "form" in pl.read_parquet(tmp_path / "CIK320193.parquet").columns
+
+
+def test_a_cache_that_predates_a_filing_is_fetched_again(tmp_path, monkeypatch):
+    """A proxy statement filed after the cache was written must still be judged."""
+    _filings({"old": "2023-02-20"}, forms={"old": "10-K"}).write_parquet(
+        tmp_path / "CIK320193.parquet"
+    )
+    fetched = _filings(
+        {"old": "2023-02-20", "new": "2026-04-08"}, forms={"old": "10-K", "new": "DEF 14A"}
+    )
+    monkeypatch.setattr(downloader, "_fetch_filings", lambda _cik: fetched)
+    monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
+
+    filings = downloader._load_filings({320193: {"old", "new"}}, tmp_path)
+
+    assert dict(zip(filings["accession"], filings["form"], strict=True))["new"] == "DEF 14A"
+
+
+@pytest.mark.parametrize("force_refresh", [False, True])
+def test_a_failed_refresh_keeps_what_the_cache_already_knew(tmp_path, monkeypatch, force_refresh):
+    """A refetch that returns nothing must not turn known 10-K facts into unknown ones."""
+    cached = _filings({"old": "2023-02-20"}, forms={"old": "10-K"})
+    cached.write_parquet(tmp_path / "CIK320193.parquet")
+    before = (tmp_path / "CIK320193.parquet").read_bytes()
+    monkeypatch.setattr(downloader, "_fetch_filings", lambda _cik: _filings({}))
+    monkeypatch.setattr(downloader.time, "sleep", lambda _s: None)
+
+    filings = downloader._load_filings(
+        {320193: {"old", "new"}}, tmp_path, force_refresh=force_refresh
+    )
+
+    assert dict(zip(filings["accession"], filings["form"], strict=True)) == {"old": "10-K"}
+    assert (tmp_path / "CIK320193.parquet").read_bytes() == before
+
+
+def test_a_fact_whose_filing_is_not_listed_is_dropped(monkeypatch):
+    """An unknown form is indistinguishable from a proxy statement's."""
+    listed, unlisted = "0000320193-23-000001", "0000320193-26-000002"
+    _frames(
+        monkeypatch,
+        {
+            ("Assets", "CY2022Q4I"): [
+                {"cik": 320193, "entityName": "A", "end": "2022-12-31", "accn": listed, "val": 1.0}
+            ],
+            ("NetIncomeLoss", "CY2022Q4"): [
+                {
+                    "cik": 320193,
+                    "entityName": "A",
+                    "end": "2022-12-31",
+                    "accn": unlisted,
+                    "val": 9.0,
+                }
+            ],
+        },
+    )
+    filings = _filings({listed: "2023-02-20"}, forms={listed: "10-K"})
+
+    raw = downloader._build_fundamentals({320193}, ["Assets"], ["NetIncomeLoss"], [2022])
+    kept, no_statements, unknown = downloader._drop_non_statement_facts(raw, filings)
+
+    assert (no_statements, unknown) == (0, 1)
+    assert kept["netincomeloss"][0] is None
+    assert kept["accessions"].to_list() == [[listed]]
+
+
+def test_a_run_with_no_statement_fact_leaves_the_existing_panel_alone(tmp_path, monkeypatch):
+    """Writing an empty panel would replace a good file and then fail on its schema."""
+    proxy = "0001822479-26-040937"
+    _frames(
+        monkeypatch,
+        {
+            ("NetIncomeLoss", "CY2022Q4"): [
+                {"cik": 1822479, "entityName": "S", "end": "2022-12-31", "accn": proxy, "val": -4e8}
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        downloader,
+        "_fetch_filings",
+        lambda _cik: _filings({proxy: "2026-04-08"}, {proxy: "DEF 14A"}),
+    )
+    panel = tmp_path / "equities" / "fundamentals" / "xbrl" / "fundamentals.parquet"
+    panel.parent.mkdir(parents=True)
+    pl.DataFrame({"cik": [1]}).write_parquet(panel)
+    before = panel.read_bytes()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "xbrl_download.py",
+            "--concepts",
+            "NetIncomeLoss",
+            "--years",
+            "2022",
+            "--ciks",
+            "1822479",
+            "--data-path",
+            str(tmp_path),
+        ],
+    )
+
+    assert downloader.main() == 1
+    assert panel.read_bytes() == before

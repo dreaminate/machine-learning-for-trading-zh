@@ -1,10 +1,16 @@
-"""训练运行不得加入使用不同输入版本拟合的总体。
+"""A training run may not join a population fitted on a different vintage of its inputs.
 
-训练运行会用整个文件的 sha256 固定每项输入制品，然后根据磁盘上的文件进行拟合；在添加此保护条件之前，两者之间没有任何校验。若重新生成第 03 或第 04 阶段的制品，下一次运行就会悄然基于一个现有总体成员从未使用过的版本进行登记。之后只能手动比对注册表和磁盘，才能发现版本混用；也可能根本发现不了。
+A training run pins each input artifact by whole-file sha256 and then fits on whatever is on
+disk, and until this guard nothing compared the two. Regenerate a stage-03 or stage-04
+artifact and the next run registers against a vintage no prior member of the population was
+fitted under, silently, and the mixture is found later by comparing the registry to the disk
+by hand - if at all.
 
-在保护条件加入前，对 2026-09-07 的九个生产注册表进行检查发现：`fx_pairs` 中有 138 次训练运行固定了同一个 `model_based` sha，但其中**没有一次**与磁盘文件相符。只要没有人在该工作树中运行建模笔记本，这种状态才不会出问题，而此前没有任何机制强制保证这一点。
+Measured across the nine production registries on 2026-09-07, before the guard existed:
+`fx_pairs` holds 138 training runs pinning one `model_based` sha, and **zero** of them match
+the file on disk. That state is safe only for as long as nobody runs a modelling notebook in
+that worktree, and nothing enforced it.
 
-ml4t/agent-workspace#987。
 """
 
 from __future__ import annotations
@@ -199,9 +205,10 @@ def test_another_label_is_compared_against_its_own_runs(tmp_path: Path) -> None:
 
 
 def _latent_spec(*, model_based: str, config_name: str = "pca_5", prefix: str = "sha256:"):
-    """latent 适配器记录的结构：包含 {role, sha256} 的 `files` 列表（#891）。
+    """The shape the latent adapter records: a `files` list of {role, sha256}.
 
-    `sha256:` 前缀由适配器自身添加，因此这一结构看起来像不同约定，而非同一约定的另一种写法。
+    The `sha256:` prefix is the adapter's own, and it is what made these look like a
+    different contract rather than the same one written differently.
     """
     spec = _spec(model_based=model_based, config_name=config_name)
     spec["family"] = "latent_factors"
@@ -238,7 +245,9 @@ def test_a_latent_run_on_the_registered_vintage_registers(tmp_path: Path) -> Non
 
 
 def test_a_latent_run_on_a_regenerated_artifact_is_refused(tmp_path: Path) -> None:
-    """#1137 所作的更改。此前此运行会悄然登记：`_input_artifact_shas` 只读取 `artifacts`；遇到 `files` 规格时返回空映射，而保护条件遇到空映射就会提前返回。因此，42 次 latent 运行完全没有经过版本校验。"""
+    """What reading the `files` shape changes. This registered silently before: `_input_artifact_shas` read
+    `artifacts` only, returned an empty mapping for a `files` spec, and the guard returns
+    early on an empty mapping - so 42 latent runs were vintage-checked by nothing."""
     register_training_run("etfs", _spec(model_based=SHA_A), case_dir=tmp_path)
     with pytest.raises(ValueError, match="model_based"):
         register_training_run("etfs", _latent_spec(model_based=SHA_B), case_dir=tmp_path)
@@ -260,7 +269,7 @@ def test_a_sequence_run_on_the_registered_vintage_registers(tmp_path: Path) -> N
 
 
 def test_a_sequence_run_on_a_regenerated_artifact_is_refused(tmp_path: Path) -> None:
-    """#1137 的另一部分，也是规模更大的一部分：77 次 deep_learning 运行。"""
+    """The other unread shape, and the larger one: 77 deep_learning runs."""
     register_training_run("etfs", _spec(model_based=SHA_A), case_dir=tmp_path)
     with pytest.raises(ValueError, match="model_based"):
         register_training_run("etfs", _sequence_spec(model_based=SHA_B), case_dir=tmp_path)

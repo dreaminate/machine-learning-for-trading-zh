@@ -110,6 +110,21 @@ ITCH 和 AlgoSeek-TAQ Notebook 会把跨多日、多标的的消息与 tick 分�
 
 - `01_itch_parser`：墙钟时间约 22 分钟，峰值 RSS 约 8 GB（单遍解析一个包含 4.23 亿条消息的交易日）
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**进阶**
+
+- [限价订单簿机制与队列优先级](https://ml4trading.io/primer/limit-order-book-mechanics-and-queue-priority/)
+- [微观结构噪声与买卖价反弹](https://ml4trading.io/primer/microstructure-noise-and-bid-ask-bounce/)
+- [交易方向判定与 Lee–Ready 算法](https://ml4trading.io/primer/trade-signing-and-the-lee-ready-algorithm/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

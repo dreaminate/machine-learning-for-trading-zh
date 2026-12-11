@@ -118,6 +118,32 @@ MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 15_causal_estimation/<notebook
 
 **主要程序库**：`econml`、`dowhy`、`tfcausalimpact`、`tigramite`、`causal-learn`、`lightgbm`，以及提供 HAC 推断和证伪工具的 `ml4t-diagnostic`。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [因果、混杂与看似有效信号的误导](https://ml4trading.io/primer/causality-confounding-and-why-good-signals-can-be-misleading/)
+
+**进阶**
+
+- [因果 DAG 中的后门调整与控制变量选择](https://ml4trading.io/primer/backdoor-adjustment-and-control-selection-in-causal-dags/)
+- [金融市场中的干扰、溢出与 SUTVA 违反](https://ml4trading.io/primer/interference-spillovers-and-sutva-violations-in-financial-markets/)
+- [潜在结果与 Rubin 因果模型](https://ml4trading.io/primer/potential-outcomes-and-the-rubin-causal-model/)
+- [BSTS 反事实模型实际学习了什么](https://ml4trading.io/primer/what-the-bsts-counterfactual-actually-learns/)
+
+**高级**
+
+- [时间序列的贝叶斯推断与 MCMC](https://ml4trading.io/primer/bayesian-inference-and-mcmc-for-time-series/)
+- [观测金融研究中的敏感性分析、安慰剂与负对照](https://ml4trading.io/primer/sensitivity-analysis-placebos-and-negative-controls-in-observational-finance/)
+- [正交化为何有效：双重机器学习的机制](https://ml4trading.io/primer/why-orthogonalization-works-the-mechanism-behind-double-machine-learning/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

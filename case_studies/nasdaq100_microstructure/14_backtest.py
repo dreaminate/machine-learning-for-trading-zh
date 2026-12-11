@@ -167,19 +167,12 @@ if excluded_families(CASE_STUDY_ID):
 # %%
 prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_symbols=MAX_SYMBOLS)
 
-# `MAX_SYMBOLS` 会缩小价格面板；在本次运行的规格中声明之前，这项缩减不会进入 `backtest_hash`：
-# 同一预测集的缩减运行与完整运行会得到相同哈希，因此第二次运行会复用第一次的结果，缩减也就没有任何作用（ml4t/agent-workspace#911）。
-# 在任何内容参与哈希前于此声明该参数，缩减运行便会获得独立身份；`run_backtest` 会检查价格面板是否符合声明，并据此缩减预测，
-# 因此网格搜索会按声明的横截面排序，上方的 `n_assets` 也描述同一股票集合。完整运行不声明该参数，结果与此前逐字节相同。
-# 缩减运行属于预览运行。规范层级会拒绝它，以免缩减结果进入书中数值所用的注册表，也避免两类结果在同一注册表中相互排名：
-# `resolve_best_predictions` 会对某预测的所有回测取 MAX(sharpe)，在少数标的上得到的 Sharpe 可能会让一个配置排在全股票池结果之前。
-# `us_equities_panel` 第 16—19 章已用同样方式拒绝此参数；`canonically_refused_parameters` 会从源码中读取这一拒绝规则，
-# 因此规范测试夹具会移除该参数，而不是将笔记本传给一个会在首个单元报错的值。
+# `MAX_SYMBOLS` 缩小价格面板，必须在计算 `backtest_hash` 前写入规格。否则相同预测上的缩小与完整运行哈希相同，后者会误用前者结果。`run_backtest` 核验声明并缩小预测，保证扫描横截面与 `n_assets` 一致，完整运行则不附加声明。缩小运行仅用于预览，规范层拒绝它，避免 `resolve_best_predictions` 对每份预测取 MAX(sharpe) 时，让少数标的上的 Sharpe 与全量结果竞争。`us_equities_panel` 的 16—19 已采用此规则，`canonically_refused_parameters` 从源码读取拒绝参数，使规范夹具不传入它。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None
@@ -334,10 +327,7 @@ if len(pred_index) < _offered:
 # 可纳入性拒绝必须仍然可触发：若目录筛选后股票池为空，应报出不完整和已被取代的错误，而非报告为空池未发布。
 # 此外，上方的 `_dropped` 会通过减去保留行来分拆两类排除计数；若先做成员筛选，被成员筛选删除的记录就会被误计为不完整。
 #
-# 成员资格与上方的排除条件检查的是不同集合；此前这段网格搜索使用的是较宽松的检查（ml4t/agent-workspace#1088）。
-# “未退役”会纳入从未被任何模型总体列出的预测——案例研究从未发布的实验结果不会被任何总体取代——而“已发布”则不会。
-# `published_members_at` 会直接减去退役集合，因此这绝不是更宽松的检查；
-# 它与 `sp500_equity_option_analytics/14_backtest:292` 已采用的方式相同，九个案例使用不同规则正是需要消除的问题，即便结果恰好相同也如此。
+# 未退役与已发布不是同一个集合。未退役可包含从未发布的实验预测，`published_members_at` 则要求已发布并自行排除退役集。这里与 `sp500_equity_option_analytics/14_backtest:292` 使用同一规则，使九案例的成员判定一致。
 #
 # 在发布资格这一问题上，两种规则在此处得出的结果相同——注册表发布并保存了 784 套预测——但不要因此认为筛选没有作用。
 # 在 2026-09-13 的规范运行中，筛选分两步缩小了股票池，且两步都排除了记录：
@@ -441,14 +431,14 @@ if _passes is None:
     mechanism_arms: list[tuple[dict, str | None]] = []
     mechanism_top_n = 0
 else:
-# `baseline_schemes` 中的名称可能因两种原因缺失，其中只有一种是错误。`get_entry_schemes_for` 会删除横截面无法实现的集中度，
-# 因此任何比声明网格更窄的运行都会按构造丢失部分名称。CI 夹具对 12 只股票进行多空交易，而多空选择需要 2k 个不同标的，
-# 因此 `ew_top5` 在此可行，`ew_top10` 和 `ew_top20` 均不可行——在 n_assets=12 时调用此函数，
-# 可以精确复现该运行的方案列表。若某个名称在任意横截面宽度下都不会由已声明网格生成，则是 setup.yaml 中的拼写错误。
+    # `baseline_schemes` 中的名称可能因两种原因缺失，其中只有一种是错误。`get_entry_schemes_for` 会删除横截面无法实现的集中度，
+    # 因此任何比声明网格更窄的运行都会按构造丢失部分名称。CI 夹具对 12 只股票进行多空交易，而多空选择需要 2k 个不同标的，
+    # 因此 `ew_top5` 在此可行，`ew_top10` 和 `ew_top20` 均不可行——在 n_assets=12 时调用此函数，
+    # 可以精确复现该运行的方案列表。若某个名称在任意横截面宽度下都不会由已声明网格生成，则是 setup.yaml 中的拼写错误。
     #
-# 移除可行性限制后再次调用同一函数，就能区分这两种情况，而无需在其他位置重复说明方案的命名规则。
-# 此前使用 `MAX_ENTRY_SCHEMES` 进行检查，但它回答的是另一个问题——它只是若干缩减参数之一，而夹具运行到此处时该参数未设置——
-# 因此，在面板缩小时，即使配置正确，也会误报拼写错误。
+    # 移除可行性限制后再次调用同一函数，就能区分这两种情况，而无需在其他位置重复说明方案的命名规则。
+    # 此前使用 `MAX_ENTRY_SCHEMES` 进行检查，但它回答的是另一个问题——它只是若干缩减参数之一，而夹具运行到此处时该参数未设置——
+    # 因此，在面板缩小时，即使配置正确，也会误报拼写错误。
     _declared_names = {
         s["name"]
         for s in get_entry_schemes_for(
@@ -469,8 +459,8 @@ else:
         raise KeyError(msg)
     _baseline_names = [n for n in _passes["baseline_schemes"] if n in _by_name]
     if not _baseline_names:
-# 所有声明的基线集中度都超过了本次运行可以排序的范围。第一轮会因此不搜索任何内容、不产生排名，却报告运行完成；
-# 上方检查过去只是偶然捕获了这一失败情形。
+        # 所有声明的基线集中度都超过了本次运行可以排序的范围。第一轮会因此不搜索任何内容、不产生排名，却报告运行完成；
+        # 上方检查过去只是偶然捕获了这一失败情形。
         msg = (
             f"none of backtest.sweep.signal_passes.baseline_schemes "
             f"{_passes['baseline_schemes']} is feasible for {LABEL} on this run: "
@@ -483,8 +473,8 @@ else:
     mechanism_arms = [
         (s, _passes["baseline_universe"]) for s in entry_schemes if s["name"] not in _baseline_names
     ]
-# 参考股票池只包含规范集中度。第 17 章的成本笔记本用它与筛选股票池进行全量—筛选后对照；
-# 下方第一阶段也用它生成未筛选基线。它不是第二份网格搜索。
+    # 参考股票池只包含规范集中度。第 17 章的成本笔记本用它与筛选股票池进行全量—筛选后对照；
+    # 下方第一阶段也用它生成未筛选基线。它不是第二份网格搜索。
     mechanism_arms += [
         (_by_name[n], _passes["reference_universe"])
         for n in _passes["reference_schemes"]
@@ -882,7 +872,7 @@ if not full_signal.is_empty():
     axes[1].set_ylabel("Backtest Sharpe")
     axes[1].set_title("IC → Sharpe: Better Prediction = Better Trading?")
 
-    # 不要调用 `tight_layout()`：`matplotlibrc` 为所有图设置了布局引擎，再次布局只会在渲染结果中写入警告，不会改善图形。
+# 不要调用 `tight_layout()`：`matplotlibrc` 为所有图设置了布局引擎，再次布局只会在渲染结果中写入警告，不会改善图形。
 show_with_alt(
     fig,
     "Two panels side by side from the full-universe baseline sweep. Left: a 30-bin "
@@ -1040,13 +1030,13 @@ elif EXECUTION_TIER != "canonical":
     # 集成是规范层级对象；预览运行会读取规范注册表中已有的行，否则第 4 节的集成结果行会为空。
     print(f"Ensemble skipped: it is a canonical-tier object and this run is {EXECUTION_TIER}.")
 else:
-# 使用网格搜索实际运行的预测池，保证两阶段结果在构造上保持一致，而非只靠注释说明。此前这里使用 `_admissible`，
-# 即在 `prediction_members_in_force` 按发布关系和横截面覆盖率缩小成员池之前计算的目录筛选结果（完整且未退役）。
-# 2026-09-13 的运行中，两者相差 784 条目录记录和 162 个已搜索预测；因此，未发布或覆盖不足的成员可能进入集成，
-# 即使网格搜索拒绝对其回测，集成发布仍会将其传递到下游。
+    # 使用网格搜索实际运行的预测池，保证两阶段结果在构造上保持一致，而非只靠注释说明。此前这里使用 `_admissible`，
+    # 即在 `prediction_members_in_force` 按发布关系和横截面覆盖率缩小成员池之前计算的目录筛选结果（完整且未退役）。
+    # 2026-09-13 的运行中，两者相差 784 条目录记录和 162 个已搜索预测；因此，未发布或覆盖不足的成员可能进入集成，
+    # 即使网格搜索拒绝对其回测，集成发布仍会将其传递到下游。
     #
-# 此外还会排除退化预测集，因为网格搜索本身没有退化筛选；将常数预测纳入均值，不是添加较弱成员，而是添加一个固定偏移量。
-# 此注册表中有四套 L1 线性预测集：各自在 8,006,995 行数据中都只有两个不同预测值。
+    # 此外还会排除退化预测集，因为网格搜索本身没有退化筛选；将常数预测纳入均值，不是添加较弱成员，而是添加一个固定偏移量。
+    # 此注册表中有四套 L1 线性预测集：各自在 8,006,995 行数据中都只有两个不同预测值。
     _eligible = SWEPT_POOL - degenerate_prediction_hashes(CASE_DIR)
     _members = resolve_members(
         CASE_DIR,
@@ -1070,8 +1060,8 @@ else:
     _task = (_member_spec.get("computation", {}).get("task") or {}).get("type")
 
     if _task != "regression":
-# 对类别得分求平均与对连续预测求平均是两种不同构造——前者需要类别值以及类别划分所依据的连续列，而注册表也要求这两者。
-# 本章采用的载体标签是连续值，因此此处不构建类别集成，也不凭猜测补做转换。
+        # 对类别得分求平均与对连续预测求平均是两种不同构造——前者需要类别值以及类别划分所依据的连续列，而注册表也要求这两者。
+        # 本章采用的载体标签是连续值，因此此处不构建类别集成，也不凭猜测补做转换。
         print(
             f"Ensemble skipped for {LABEL}: its {_ens['member_family']} members are "
             f"{_task} models, and a mean forecast is defined here for regression only.",
@@ -1117,18 +1107,18 @@ else:
             label=LABEL,
             case_dir=CASE_DIR,
         )
-# 注册不等于发布，而候选选择还要进一步检查发布情况。只有生成者所发布的模型总体仍列出该身份时，它才可被选择——
-# `selectable_validation_candidates` 检查的是成员资格，而非排除状态——因此，即使预测集完整，若从未被任何模型总体命名，也不会进入排名。
-# 每个模型笔记本都会发布一个模型总体；此处发布的是集成总体。
+        # 注册不等于发布，而候选选择还要进一步检查发布情况。只有生成者所发布的模型总体仍列出该身份时，它才可被选择——
+        # `selectable_validation_candidates` 检查的是成员资格，而非排除状态——因此，即使预测集完整，若从未被任何模型总体命名，也不会进入排名。
+        # 每个模型笔记本都会发布一个模型总体；此处发布的是集成总体。
         #
-# 每个标签各自命名，因为本笔记本按标签运行，而模型总体写入后不可变。总体身份由自身哈希保证幂等；
-# 未更改集成的重跑会重新打开已发布总体，而不会写入第二代。
+        # 每个标签各自命名，因为本笔记本按标签运行，而模型总体写入后不可变。总体身份由自身哈希保证幂等；
+        # 未更改集成的重跑会重新打开已发布总体，而不会写入第二代。
         #
-# `supersedes` 是另一半；在此处它不是可选项，不同于只有有人编辑时总体才变化的笔记本。
-# 此总体只有一个成员，其哈希由所有成员的预测共同决定，因此任何上游重拟合——重新拟合某个 GBM 配置、修改检查点安排或重建特征产物——
-# 都会生成新的集成预测身份。若未说明新身份要替换什么，`create` 会拒绝在现有名称下发布变更后的成员集合；
-# 因此，上游首次重拟合后，下方回测之前的发布步骤就会报错，上一代仍继续生效。`SUPERSEDES_LIVE` 会解析当前生效代次，
-# 适用于解析器说明的三种情况：干净克隆中没有前代、未更改的重跑解析到同一总体，以及重拟合后解析到最新代次。
+        # `supersedes` 是另一半；在此处它不是可选项，不同于只有有人编辑时总体才变化的笔记本。
+        # 此总体只有一个成员，其哈希由所有成员的预测共同决定，因此任何上游重拟合——重新拟合某个 GBM 配置、修改检查点安排或重建特征产物——
+        # 都会生成新的集成预测身份。若未说明新身份要替换什么，`create` 会拒绝在现有名称下发布变更后的成员集合；
+        # 因此，上游首次重拟合后，下方回测之前的发布步骤就会报错，上一代仍继续生效。`SUPERSEDES_LIVE` 会解析当前生效代次，
+        # 适用于解析器说明的三种情况：干净克隆中没有前代、未更改的重跑解析到同一总体，以及重拟合后解析到最新代次。
         _population_name = f"{CASE_STUDY_ID}-ensemble-{LABEL}-{SPLIT}-v1"
         _population = OfficialPopulation.create(
             study,

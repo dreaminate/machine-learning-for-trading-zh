@@ -1075,26 +1075,9 @@ def rank_by_validation_sharpe(
     study: Study,
     results: Iterable[Result],
 ) -> tuple[BacktestResult, ...]:
-    """按验证 Sharpe 对回测结果排序；并列时按身份排序。
+    """按验证 Sharpe 排序，平手按身份打破。
 
-    这里采用与 `CandidateSet._ranked_validation_hashes` 相同的规则，因此 preview 与 canonical 排名的区别
-    仅在于各自能看到哪些行。若成员没有 Sharpe，则拒绝该成员，而不会让 null 悄然将其排到末尾。
-
-    破产路径除外。过去，Sharpe 为 null 只有一种含义——该运行未经测量——因此拒绝它就是完整且正确的处理。
-    现在 null 还可能有第二种含义：路径权益降至零后停止复利，因而有意将 `sharpe`、`sortino`、`calmar`、
-    `omega`、`stability` 和 `tail_ratio` 登记为 null。该问题正是为防止破产路径参与排序。`ruin` 列用于
-    区分这两种情况，因此此处会读取该列，而不是只检查 Sharpe：
-
-    * ``ruin = 1.0`` 表示破产。该项排在最后，永远不会入选；但它不会使整个集合失效，因为扫描中即使有一个成员破产，
-      另外十一个成员仍然具备有效排序。
-    * Sharpe 为 null 且没有 ruin 标记，表示未经测量。与之前一样，拒绝该成员。
-
-    对这种情况采用排到最后而不是删除，已与 `strategy_analysis.rank_returns_on_common_support` 中的做法一致；
-    读者比较二者时看到的是同一规则。
-
-    #920 之前写入的注册表完全没有 `ruin` 列，但这并不意味着其中没有破产成员；对此类注册表，检查会回退到当时唯一的
-    null 判定规则。
-    """
+    规则与 `CandidateSet._ranked_validation_hashes` 相同，预览和规范路径只在读取范围上不同。Sharpe 为空而未标记破产表示尚未测量，必须拒绝。``ruin = 1.0`` 的成员因净值归零而将 `sharpe`、`sortino`、`calmar`、`omega`、`stability`、`tail_ratio` 设空，应保留但排最后，永不选中。一个破产成员不妨碍其他十一项正常排名。保留而不删除也与 `strategy_analysis.rank_returns_on_common_support` 一致。旧注册表没有 `ruin` 列时沿用原来的空值拒绝规则。"""
     members = {result.hash: result for result in results}
     if not members:
         raise ValueError("ranking by validation Sharpe requires at least one result")

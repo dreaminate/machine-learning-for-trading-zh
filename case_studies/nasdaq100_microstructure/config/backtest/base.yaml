@@ -13,10 +13,12 @@ slippage:
 calendar:
   calendar: NYSE
   timezone: UTC
-  # 引擎执行成交并监控头寸所用的 bar 频率，而非策略采取行动的频率。决策时间来自预测面板自身的时间戳，
-  # 再按 `labels.rebalance_step` 抽取；因此，该频率决定两个决策之间头寸被监控的时间粒度——止损或止盈需要这一粒度，
-  # 而十五分钟数据流无法提供。它也确保成交价格与标签匹配：分钟数据下，`execution_mode: next_bar` 会在 t+1 分钟入场，
-  # 标签则按 t+1 的 VWAP 定价（ml4t/agent-workspace#187）。
+  # The bar the engine fills and monitors on, NOT how often the strategy acts. Decisions are
+  # taken on the prediction panel's own timestamps thinned by `labels.rebalance_step`, so this
+  # is the resolution the position is watched at between two decisions - which is what a stop
+  # or a take-profit needs and what a fifteen-minute feed cannot give it. It is also what makes
+  # the fill match the label: `execution_mode: next_bar` on a minute feed enters at t+1 minute,
+  # and the label is priced from the VWAP of t+1.
   data_frequency: 1m
 feed:
   timestamp_col: timestamp

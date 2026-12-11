@@ -252,8 +252,7 @@ def test_backtest_hash_normalizes_default_long_only_direction() -> None:
 
 
 # -----------------------------------------------------------------------------
-# 配置键写成引擎默认值，等同于省略该键
-# (ml4t/agent-workspace#1205)
+# A config key written at its engine default is the absence of the key
 # -----------------------------------------------------------------------------
 
 _CORPUS_SPEC = Path(__file__).parent / "data" / "backtest_spec_post_0_1_6.json"
@@ -345,11 +344,12 @@ class TestAConfigKeyAtItsEngineDefaultDoesNotReKeyTheCorpus:
         )
 
     def test_the_registered_post_change_address_is_not_recomputable(self) -> None:
-        """按新写法记录的行不再能重新计算出原哈希，这是有意为之。
+        """The rows written under the new spelling no longer recompute - by design.
 
-        恢复变更前的身份，才能避免下一轮 sweep 再次使注册表记录翻倍；代价是七个注册表中有
-        11,036 行的哈希无法重新计算。其中 4,410 行在恢复后的身份下有重复项；其余行需要在
-        注册表侧重新映射，相关工作由 ml4t/agent-workspace#1205 跟进。
+        Restoring the pre-change identity is what stops the next sweep from doubling a
+        registry again, and the price is that 11,036 rows across seven registries carry a
+        hash nothing recomputes. 4,410 of them have a twin under the restored identity;
+        the rest need a registry-side remap.
         """
         assert (
             backtest_hash_from_parts(_CORPUS_PREDICTION_HASH, _corpus_spec())

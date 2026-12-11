@@ -95,8 +95,8 @@ def test_a_candidate_set_declaration_is_production() -> None:
     The supersedes gate tells a reader to declare an undeclared candidate-set generation
     before the run that moves its members. Every freezing notebook that has already run is
     stamped, so declaring it in source returns STALE and owes a full re-render - 44.15 h
-    across the five ``us_equities_panel`` notebooks that freeze the twelve live generations
-    (ml4t/agent-workspace#1175). Passing it at launch is the route that costs nothing, and
+    across the five ``us_equities_panel`` notebooks that freeze the twelve live generations.
+    Passing it at launch is the route that costs nothing, and
     it only exists if such a run is still production: otherwise it takes the scratch-copy
     path and the reader-facing notebook keeps showing the run this one replaced.
 
@@ -585,7 +585,7 @@ def _computed_alt_cell(source_alt: str, carried: str) -> dict:
 
 
 def test_rewording_a_computed_alt_the_output_carries_is_allowed(tmp_path, monkeypatch) -> None:
-    """The case #867 was filed for.
+    """The case the alt-text-only drift rule was written for.
 
     Writing alt text against computed values is what stops a description drifting from
     its figure, and it used to cost a full re-execution to reword: the f-string was left
@@ -675,7 +675,19 @@ def test_a_computed_alt_the_output_does_not_carry_is_stale(tmp_path, monkeypatch
     assert not _drift(tmp_path, monkeypatch, old, new, _notebook([cell]))
 
 
-def test_every_row_the_scan_returns_is_one_of_the_files_it_was_given() -> None:
+@pytest.fixture
+def scope_notebooks(tmp_path, monkeypatch):
+    # 路径筛选用两份已知的未验证记录检查；真实语料由上方完整扫描覆盖。
+    notebooks = [tmp_path / "first.ipynb", tmp_path / "second.ipynb"]
+    for notebook in notebooks:
+        notebook.write_text(json.dumps(_notebook([_code("x = 1")])), encoding="utf-8")
+        notebook.with_suffix(".py").write_text("# %%\nx = 1\n", encoding="utf-8")
+    monkeypatch.setattr(notebook_provenance, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(notebook_provenance, "iter_notebooks", lambda: iter(notebooks))
+    return {notebook.name for notebook in notebooks}
+
+
+def test_every_row_the_scan_returns_is_one_of_the_files_it_was_given(scope_notebooks) -> None:
     """The gate must answer for the files it is given, not for the working tree.
 
     `check_all` scanning everything is what let one session's dirty notebook block
@@ -686,6 +698,7 @@ def test_every_row_the_scan_returns_is_one_of_the_files_it_was_given() -> None:
     """
     everything = check_all()
     all_rows = sorted({r for category in everything for r in category})
+    assert set(all_rows) == scope_notebooks
     assert all_rows, "no notebook in this tree for the scan to report on"
 
     chosen = {all_rows[0]}
@@ -698,19 +711,21 @@ def test_every_row_the_scan_returns_is_one_of_the_files_it_was_given() -> None:
             assert all_rows[0] not in category
 
 
-def test_the_paired_py_selects_its_notebook() -> None:
+def test_the_paired_py_selects_its_notebook(scope_notebooks) -> None:
     """pre-commit stages the `.py`, so naming it has to reach the `.ipynb` beside it."""
     everything = check_all()
     all_rows = sorted({r for category in everything for r in category})
+    assert set(all_rows) == scope_notebooks
     assert all_rows, "no notebook in this tree for the scan to report on"
     nb = all_rows[0]
     by_py = check_all(only={nb.removesuffix(".ipynb") + ".py"})
     assert sorted({r for category in by_py for r in category}) == [nb]
 
 
-def test_an_empty_restriction_still_scans_everything() -> None:
+def test_an_empty_restriction_still_scans_everything(scope_notebooks) -> None:
     """`only=None` is the whole tree, which is what CI calls and must not change."""
     assert check_all(only=None) == check_all()
+    assert set(check_all().unverified) == scope_notebooks
 
 
 def test_check_reports_and_fails_a_stamp_over_an_empty_output_set(tmp_path, monkeypatch) -> None:
@@ -718,7 +733,7 @@ def test_check_reports_and_fails_a_stamp_over_an_empty_output_set(tmp_path, monk
 
     `test_every_committed_notebook_is_its_current_py` asserts `not result.hollow` over the
     real tree, which is exactly as green when nothing is hollow as when nothing can be
-    seen. ml4t/agent-workspace#301 is the failure that motivates it: two notebooks carried
+    seen. The failure that motivates it: two notebooks carried
     `production: True` over zero outputs and `check` reported clean, because the gate that
     exists to catch a render claiming a run it never made was not looking at the outputs.
 

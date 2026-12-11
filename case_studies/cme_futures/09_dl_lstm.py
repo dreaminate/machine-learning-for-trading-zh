@@ -73,17 +73,15 @@ from case_studies.cme_futures.research_workflow import (
     run_official_model_catalog,
     run_resolved_model_requests,
 )
-from case_studies.research import population_supersedes
+from case_studies.research import SUPERSEDES_LIVE, population_supersedes
 
 # %% tags=["parameters"]
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_REDUCTIONS: dict = {}
-# 本次运行要替代的种群哈希值，从注册表读取并由人工设置。首次创建种群时设为 None；
-# 如果重跑后的成员发生变化，而未提供它所替代种群的哈希值，这次重跑就会被拒绝；
-# 拒绝信息会指出所需的值。
-SUPERSEDES_POPULATION: str | None = "8c2c87299a47"
-# 拟合所用的设备。为空时，表示该种群发布时使用的设备。
+# 本次替代的总体。`"live"` 在启动时读取当前代；全新检出没有同名总体时不提交替代声明，写入首代。
+SUPERSEDES_POPULATION: str | None = SUPERSEDES_LIVE
+# 训练设备。空值采用此总体发布时的设备。
 DEVICE: str = ""
 # 本次运行要发布到的种群。为空时发布到 canonical 种群；在另一台设备上运行时不能这样做。
 POPULATION_NAME: str = ""

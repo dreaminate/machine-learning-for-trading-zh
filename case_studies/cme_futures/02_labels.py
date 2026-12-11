@@ -60,6 +60,7 @@ from case_studies.utils.artifact_quality import quality_report, render_quality_r
 from case_studies.utils.label_diagnostics import effective_sample_size, panel_autocorrelation
 from case_studies.utils.warning_policy import apply_notebook_warning_policy
 from data import load_cme_futures
+from data.futures.contracts import annualized_carry, expiry_ordered_curve
 from utils.artifact_specs import resolve_label_horizon
 from utils.paths import get_case_study_dir
 from utils.style import COLORS, FIGSIZE, add_message_title, show_with_alt
@@ -501,9 +502,7 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# 在开发窗口中，周频标签的标准差为 0.03138，月频标签为 0.06407，比值为 2.04，与平方根期限缩放推算的 2.05 接近。
-# 同一目标列体现出两种尺度差异：跨产品的日度离散度在 2020 年达到 3.9%，而中位年份为 2.7%；板块内部的周频标签标准差从国债的 0.008213
-# 到能源的 0.055872 不等，最宽板块是最窄板块的 6.8 倍。
+# 开发窗口中，周标签标准差为 0.03144，月标签为 0.06421，两者之比为 2.04，接近期限平方根缩放给出的 2.05。同一个目标列也有尺度差异：跨品种的日度离散程度在 2020 年达到 3.9%，典型年份为 2.7%；行业内部，周标签标准差从国债的 0.008212 到能源的 0.055922，最大为最小的 6.8 倍。
 
 # %% [markdown]
 # <a id="f-overlap-and-effective-sample-size"></a>
@@ -563,25 +562,16 @@ for label_name, horizon in HORIZONS.items():
     )
 
 # %% [markdown] tags=["results"]
-# 周频标签在开发窗口有 97,921 行，对应 19,611 个有效观测；比值为 0.2003，而完全重叠的五时段窗口对应 0.2000。月频标签有 97,393 行，
-# 对应 4,669 个有效观测，比值为 0.0479，而参考值为 0.0476。两者都略高于参考值，因为每种产品的序列各有两端：端部窗口重叠的邻居比内部窗口少，
-# 而参考值假设每个窗口都完整。周频标签的自相关从滞后 1 时的 0.797 降到滞后 5 时的 −0.004；月频标签则从滞后 1 时的 0.950 降到滞后 21 时的 −0.013——
-# 两者都沿直线在自身预测期限处降至零，之后不再有相关性。
+# 周标签的 97,921 条开发行对应 19,611 个有效观测，比值为 0.2003，完全重叠五时段窗口的参考值为 0.2000。月标签的 97,393 条行对应 4,669 个有效观测，比值 0.0479，参考值 0.0476。两者略高是因为每个品种序列两端的窗口与邻居重叠更少，而参考值假设窗口完整。周标签自相关从滞后一阶的 0.797 降至五阶的 -0.004，月标签从 0.950 降至二十一阶的 -0.014，各自沿近似直线衰减到零，超出期限后基本消失。
 
 # %% [markdown]
-# <a id="g-baseline-floor"></a>
-#
 # ## G. 基线门槛
 #
-# 在构建任何特征之前，先用一个信号对照主要标签进行度量，为之后的改进提供基准。该信号就是第 A 节假设中提到的 **carry**：
-# 近月合约相对于下一个交割月的价格差，占近月价格的比例：
+# 构造特征前，先对主要标签测量一个信号，为后续改进提供参照。它是 A 节假设中的 **carry**，即近月合约与下一到期合约的价格比取对数，再除以用年表示的期限间隔。
 #
-# $$c_{p,t} = \frac{F^{(0)}_{p,t} - F^{(1)}_{p,t}}{F^{(0)}_{p,t}}$$
+# $$c_{p,t} = \frac{12}{m^{(1)}_{p,t} - m^{(0)}_{p,t}} \, \ln \frac{F^{(0)}_{p,t}}{F^{(1)}_{p,t}}$$
 #
-# 上标表示 `position`，因此 $F^{(0)}$ 是近月合约，$F^{(1)}$ 是下一个交割月；两者都使用**原始**结算价，因为对两个回溯调整后的序列作差，
-# 衡量的是累计展期历史，而非当前曲线。该指标在 backwardation 时为正，在 contango 时为负。
-# [`03_financial_features`](03_financial_features.ipynb) 会构建相同的价差，并将其作为 `carry_pct` 特征，尺度为原来的 12 倍。
-# 乘以正数常量不会改变任何时段内的排序，因此不会影响下方分数；但两个笔记本打印的数值量级不同。
+# 上标按当日合约的到期顺序排列，$m$ 表示合约月份，两个价格均为**未复权**结算价。复权序列的差异会混入累计换月历史。排序依据每行的 `contract_month`，`position` 按成交量排名，换月时即将到期的合约可能排第二。该值在 backwardation 下为正，在 contango 下为负，对应 [`03_financial_features`](03_financial_features.ipynb) 中的 `carry_pct`。
 #
 # 该分数是**信息系数**：每个交易时段内，计算信号与标签在有报价产品间的秩相关，再对所有时段取平均。策略本身就是在每个时段内排序，
 # 因此这种评分方式衡量的是排序模型需要回答的问题。只有某个时段有报价的产品数达到通常产品数的一半时，才对该时段评分——使用比例而非固定数量，
@@ -592,18 +582,13 @@ for label_name, horizon in HORIZONS.items():
 # 普通标准误却把它们视为五次独立观测。下方同时打印两种统计量，使调整幅度一目了然。
 
 # %%
-second = bars.filter(pl.col("position") == 1).select(
-    ["product", "timestamp", pl.col("raw_close").alias("_next_close")]
+carry = expiry_ordered_curve(bars).select(
+    "product",
+    "timestamp",
+    annualized_carry(pl.col("f0"), pl.col("f1"), pl.col("m0"), pl.col("m1")).alias("carry"),
 )
 baseline = (
-    dev[PRIMARY_LABEL]
-    .join(second, on=["product", "timestamp"], how="inner")
-    .with_columns(
-        pl.when(pl.col("raw_close") > 0)
-        .then((pl.col("raw_close") - pl.col("_next_close")) / pl.col("raw_close"))
-        .alias("carry")
-    )
-    .drop_nulls("carry")
+    dev[PRIMARY_LABEL].join(carry, on=["product", "timestamp"], how="inner").drop_nulls("carry")
 )
 min_obs = int(baseline.group_by("timestamp").len()["len"].median() // 2)
 
@@ -628,9 +613,7 @@ print(
 )
 
 # %% [markdown] tags=["results"]
-# carry 对周频标签的平均信息系数为 0.0069，与 backwardation 假设一致；在 3,350 个开发期交易时段中，有 3,337 个时段至少有 14 种产品报价。
-# 按普通标准误计算，t 统计量为 1.61；Newey-West 规则在此选取 8 个滞后阶数，高于单由预测期限要求的 4 阶；HAC 统计量为 0.87，p 值为 0.387。
-# 因此，任何特征需要超越的基线是平均 IC 0.0069，而现有证据无法将其与零区分开来。
+# 在 3,350 个开发时段中，3,337 个至少有 14 个品种报价。Carry 对周标签的平均 IC 为 0.0236，正号符合 backwardation 假设。普通标准误对应 t 统计量 5.42；Newey-West 在这里选择 8 阶，超过期限本身要求的四阶，HAC t 值为 2.80，p 值为 0.0051。因此后续特征的参照是平均 IC 0.0236，校正重叠后仍能与零区分。
 
 # %% [markdown]
 # <a id="h-artifacts-and-the-audit-record"></a>

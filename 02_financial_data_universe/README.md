@@ -91,6 +91,20 @@ docker compose --profile benchmark up -d
 
 如果没有这些服务，NB21 会静默退回到 2 个引擎子集（只包含 DuckDB + SQLite），§2.4 中的服务端数据库对比结果将无法复现。结束后使用 `docker compose --profile benchmark down` 关闭服务栈。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [历史时点数据与决策时点正确性](https://ml4trading.io/primer/point-in-time-data-and-decision-time-correctness/)
+- [简单收益与对数收益](https://ml4trading.io/primer/simple-returns-vs-log-returns/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

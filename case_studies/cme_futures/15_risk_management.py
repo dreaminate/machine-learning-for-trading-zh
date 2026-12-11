@@ -74,7 +74,7 @@ from case_studies.cme_futures.research_workflow import (
     run_official_backtest_requests,
     strategy_request_frame,
 )
-from case_studies.research.population import supersedes_for_run
+from case_studies.research.population import SUPERSEDES_LIVE, supersedes_for_run
 from case_studies.utils.sweep_config import get_position_risk_controls, get_top_n_predictions
 
 # %% tags=["parameters"]
@@ -82,18 +82,19 @@ EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_LABELS: list[str] = []
 
-# 风险种群以其名称为键保持不可变，因此若本次运行的成员发生变化，就必须说明它将退役哪一代。任何上游变更都会改变回测身份和成员——例如修正标签、变更核算字段，或在注册表重置后重跑；若未说明替代对象，`OfficialPopulation.create` 会拒绝在已有名称下写入不同的成员列表。此处以字面量声明该参数，使按当前提交版本运行笔记本时会重新计算已有记录中的种群。首次创建快照时留空。
+# 风险总体的名称绑定不可变。标签、核算字段或注册表重置后重跑使成员改变时，`OfficialPopulation.create` 要求声明替代哪代。`"live"` 启动时解析当前代，全新检出直接写入首个快照。
 RISK_POPULATION = "cme_futures-risk-validation-v1"
-SUPERSEDES_RISK_POPULATION: str = ""
+SUPERSEDES_RISK_POPULATION: str = SUPERSEDES_LIVE
 
-# 风险覆盖网格对每个标签采用多少个父配置。`None` 表示读取
-# `backtest.sweep.top_n_predictions.risk_overlay`，每个案例研究都将其声明为 1；这个窄范围是有意设定的：风险覆盖是在同一组验证折上进行的第二次搜索，因此本阶段要回答的是某项控制是否能改善筛选流程已经选出的配置。截至 2026-09-20，此处的 1 还是字面量 `[0]`，而不是从声明中读取的数字，因此本案例研究无法像其他四个案例研究那样评估其他宽度。若运行时使用更宽的范围，本笔记本发布的每个名称都会对应不同成员列表，因此与缩窄范围的运行一样，也需要新的 `RISK_POPULATION` 和 `SUPERSEDES_CANDIDATE_SETS`。
+# 每标签的风险叠加扫描使用多少个父配置。`None` 读取各案例均声明为 1 的 `backtest.sweep.top_n_predictions.risk_overlay`。叠加是在相同验证折上再搜索，因此默认只问控制措施能否改善筛选已选中的配置。2026-09-20 之前这里写死 `[0]`，其他四案例可改宽度而本例不能。扩宽运行会改变成员，和缩小运行一样，需要自己的 `RISK_POPULATION` 与 `SUPERSEDES_CANDIDATE_SETS`。
 TOP_N_COMBOS = None
 
 # 本笔记本冻结的逐标签候选集也以名称为键保持不可变，理由与上述种群相同：若名称已存在而成员列表发生变化，`CandidateSet.create` 会拒绝写入。此前没有参数传入该函数，因此任何成员变动的运行——扩大扫描范围必然会造成这种变化——都会在拟合完成后的冻结步骤停止，且没有参数可以处理这种情况。
 #
 # 每个名称都映射到本次运行要退役的版本。`"live"` 会沿用系谱并查询当前版本，因此不会过期；若直接指定最新版本，只有在下次发布之前才有效，因为 `create` 只接受当前版本。该声明会经由 `candidate_set_supersedes` 解析，而不是直接传入；因此，读者从无版本可替代、通常甚至没有 `candidate_sets` 表的干净副本运行时，会发布第一代，而不会遭到拒绝。成员未变的重跑不会读取该参数：候选集哈希由成员及其约定计算，现有名称绑定会返回已有结果。
 SUPERSEDES_CANDIDATE_SETS: dict[str, str] = {
+    "cme_futures-pre-overlay-fwd_ret_5d-v1": "live",
+    "cme_futures-pre-overlay-fwd_ret_21d-v1": "live",
     "cme_futures-risk-fwd_ret_5d-v1": "live",
     "cme_futures-risk-fwd_ret_21d-v1": "live",
 }

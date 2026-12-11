@@ -1,9 +1,10 @@
 # 仍使用一概忽略警告的 `warnings.filterwarnings("ignore")` 的笔记本。
 #
-# 规范曾要求这样处理。`rules/notebook-standards.md` 的 M2 条款在 2026-09-08
-# 缩小了范围（ml4t/agent-workspace#1096）：按名称抑制噪声消息，并按类别和模块
-# 筛选；保留一切可能反映真实问题的警告，包括 ConvergenceWarning 及其他优化失败、
-# 溢出、除以零和无效值引发的 RuntimeWarning，以及笔记本自身结果所依赖的任何警告。
+# The standard used to prescribe it. `rules/notebook-standards.md` clause M2 was narrowed on
+# 2026-09-08: suppress the noisy messages by name, filtered by
+# category and module, and leave visible anything that may report a real problem -
+# ConvergenceWarning and other optimization failures, RuntimeWarning for overflow,
+# divide-by-zero and invalid value, and anything the notebook's own result depends on.
 #
 # 这些文件早于上述规定，符合旧规范。此处列出而不直接修复，是因为删除调用会改变
 # 代码单元：来源记录检查会将笔记本标记为 STALE，要求重新执行后才能提交。
@@ -30,11 +31,11 @@
 #   - 两本 `20_strategy_synthesis` 笔记本不从 `case_studies` 导入任何内容，
 #     因此不应依赖该策略辅助函数，需要在章节侧提供等价实现。
 #
-# ml4t/agent-workspace#1095 中的四本 stage-04 笔记本问题最突出：它们从持有
-# BLAS 线程池的进程 fork 出工作进程池，却过滤了 3.14 中提示子进程可能死锁的警告。
-# 本分支已修复其中两本；cme_futures 和 fx_pairs 带有执行戳，正等待重新执行。
-# 重跑时不得重新生成 features/model_based.parquet，其 sha256 是每个基于它拟合的
-# 模型的键的一部分。
+# Four stage-04 notebooks are the sharpest case: they fork a
+# worker pool from a process holding a BLAS thread pool and filter the 3.14 warning that says
+# the child may deadlock. Two of the four are already fixed on this branch; cme_futures and
+# fx_pairs are stamped and wait for a re-execution, and theirs must not regenerate
+# features/model_based.parquet, whose sha256 keys every model fitted against it.
 
 20_strategy_synthesis/03_signal_quality.py
 20_strategy_synthesis/04_signal_to_strategy.py

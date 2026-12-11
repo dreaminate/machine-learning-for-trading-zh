@@ -80,6 +80,7 @@ from case_studies.utils.temporal import (
 )
 from case_studies.utils.warning_policy import apply_notebook_warning_policy
 from data import load_cme_futures
+from data.futures.contracts import annualized_carry, expiry_ordered_curve
 from utils.artifact_specs import load_setup_config, resolve_label_buffer
 from utils.cv_splits import generate_cv_splits, load_evaluation_config, select_folds
 from utils.paths import get_case_study_dir
@@ -173,12 +174,9 @@ print(f"  ARIMA        burn-in {ARIMA_BURNIN:>4}, refit every {ARIMA_REFIT_FREQ:
 print(f"  carry regime burn-in {HMM_BURNIN:>4}, refit every {HMM_REFIT_EVERY:>3}")
 
 # %% [markdown]
-# <a id="the-data-these-models-read"></a>
-#
 # ## 这些模型读取的数据
 #
-# 每行对应一种产品、一个到期合约和一个交易时段，并记录该合约的结算价。**产品**是期货合约的标的——例如玉米、黄金、标准普尔 500 指数——
-# 每种产品会同时交易多个合约，彼此仅到期时间不同。它们按 `position` 编号：位置 0 是最早到期的合约，即**近月合约**；位置 1 是下一个合约；位置 2 再下一个。
+# 每行表示一个品种、到期合约和交易时段，并携带结算价。**品种**指玉米、黄金、标普 500 等标的，同一品种同时交易多个不同到期日的合约。`position` 按 Databento 每日成交量排序，0 是最活跃合约，通常为**近月**，1 和 2 是随后两个。换月时即将到期的合约可能排第二，因此每行另带 `contract_month`，下文按它读取期限曲线。
 
 # %%
 df = load_cme_futures(products=sorted(ALL_PRODUCTS)).rename(
@@ -392,20 +390,14 @@ show_plotly_with_alt(
 )
 
 # %% [markdown]
-# <a id="the-input-all-three-models-read-carry"></a>
-#
 # ## 三个模型共同读取的输入：carry
 #
-# Carry 表示近月合约结算价高于次近月合约的幅度，占近月价格的比例，再乘以 12：
+# Carry 是近月与下一到期合约的价格比取对数，再按两者期限间隔年化。
 #
-# $$c_{p,t} = 12 \times \frac{F^{(0)}_{p,t} - F^{(1)}_{p,t}}{F^{(0)}_{p,t}}$$
+# $$c_{p,t} = \frac{12}{m^{(1)}_{p,t} - m^{(0)}_{p,t}} \, \ln \frac{F^{(0)}_{p,t}}{F^{(1)}_{p,t}}$$
 #
-# 其中上标表示合约位置。持有近月合约的交易者必须在它到期前换成下一个合约；这两个合约之间的价差就是换仓时获得的收益或承担的成本。
-# 近月合约价格更高时，carry 在 **backwardation** 状态下为正；价格更低时，carry 在 **contango** 状态下为负。
-#
-# **这里乘以 12 是尺度因子，不是年化率。** 它可以将月度价差换算成年率，本资产池中的四种能源曲线确实每月挂牌合约。其余 26 种按季度或不规则周期挂牌，
-# 因此对它们而言，乘以 12 并非正确的年化倍数，数值也不是年化率。所有产品、所有日期乘的都是同一常数，所以不会改变排序或 z 分数；
-# 但它不能使国债曲线和原油曲线上的 carry 水平具有相同含义。
+# 上标按当日合约到期顺序排列，$m$ 是合约月份。持有近月的交易者需在到期前换到下一合约，价差对应换仓的收益或成本。近月较贵的 **backwardation** 为正，较便宜的 **contango** 为负。再除以合约月份间隔
+# （能源通常一个月，金融品种三个月）并年化，国债和原油曲线上的数值就有相同的时间单位。
 #
 # 由此得到两个衍生序列。**平滑 carry** 是对 `CARRY_SMOOTHING` 个时段的 carry 取平均，去除模型原本会拟合的日结算噪声。**Carry z 分数**
 # 表示平滑后的水平值偏离此前 `CARRY_ZSCORE_WINDOW` 个时段自身均值多少个标准差，因此可以在同一尺度上比较以美元计价的黄金和以美分计价的玉米。
@@ -416,25 +408,17 @@ show_plotly_with_alt(
 
 # %%
 def compute_carry(data: pl.DataFrame) -> pl.DataFrame:
-    """根据近月和远月合约价格计算 carry 百分比。"""
-# 原始（未调整）收盘价：期限结构价差必须读取同一时点各期限的价格水平，而非水平值包含展期历史的比率调整序列。
-    front = (
-        data.filter(pl.col("position") == 0)
-        .select(["product", "timestamp", "raw_close"])
-        .rename({"raw_close": "c0_price"})
+    """对到期最早的两个合约计算年化 carry，再平滑并计算 z 分数。"""
+    # 使用原始未复权收盘价，期限结构须比较同一时点的合约价格。
+    # 比率复权后的价格水平包含累计换月历史。
+    carry_df = expiry_ordered_curve(data).select(
+        "product",
+        "timestamp",
+        annualized_carry(pl.col("f0"), pl.col("f1"), pl.col("m0"), pl.col("m1")).alias("carry_pct"),
     )
-    second = (
-        data.filter(pl.col("position") == 1)
-        .select(["product", "timestamp", "raw_close"])
-        .rename({"raw_close": "c1_price"})
-    )
+    carry_df = carry_df.drop_nulls("carry_pct")
 
-    carry_df = front.join(second, on=["product", "timestamp"], how="inner")
-    carry_df = carry_df.with_columns(
-        ((pl.col("c0_price") - pl.col("c1_price")) / pl.col("c0_price") * 12).alias("carry_pct")
-    )
-
-# 使用 setup.yaml 声明的窗口计算平滑 carry 和 z 分数。
+    # 使用 setup.yaml 声明的窗口计算平滑 carry 和 z 分数。
     carry_df = carry_df.sort(["product", "timestamp"])
     carry_df = carry_df.with_columns(
         pl.col("carry_pct")
@@ -509,7 +493,7 @@ def _date_lit(value) -> pl.Expr:
     return pl.lit(pd.Timestamp(value).date()).cast(_carry_ts_dtype)
 
 
-# %% [markdown]
+# %% [markdown] tags=["results"]
 # **每种产品在完整历史上只走一次，而非每个周期单独走一次。**
 #
 # 周期不限定该模型。它每隔 `ARIMA_REFIT_FREQ` 个时段便使用截至当时的全部数据重新估计，因此某个时段的预测只由更早时段拟合出的权重生成，无论附近是否有周期边界。
@@ -519,26 +503,20 @@ def _date_lit(value) -> pl.Expr:
 # RTY 于 2017-07-10 开始挂牌，是五个周期中最短的合格序列。其他产品都会被截断到 RTY 的长度，预测值落在各自窗口末端；无论周期原本起于何时，每个周期的 ARIMA 都会从 2018 年开始，
 # 包括 2015 年开启的周期。最后一个周期的训练行中，模型拟合时声明要使用的特征有 99.87% 为空。第二项代价不那么明显：每个周期都要重新支付一年的预热期，而不是只支付一次。
 #
-# Carry 在早期并不稀疏。对全部 30 种产品而言，从 2011 年起其非 null 比例达到 99.3%；那样的缺口会由调用方式造成。
+# Carry 在早期并不稀疏。自 2011 年起三十个品种中，98.5% 的品种时段同时有到期最近两个合约的报价，若出现缺口应检查调用方式。
 #
-# 每种产品只遍历一次也**比每个周期各走一次更省计算**。五个周期彼此重叠——最近的覆盖 2015 至 2023 年，最早的覆盖 2011 至 2019 年——因此按周期预测会重复生成相同产品日期的结果，
-# 最多重复五次，之后再只保留一次。在此面板上，单次遍历产生 86,204 个预测值，按周期遍历则产生 123,870 个。
-
-# %% [markdown]
-# <a id="the-order-is-declared-not-searched-for"></a>
+# 每个品种只滚动一次也能降低成本。五个区间互相重叠，最近为 2015—2023，最早为 2011—2019。按区间预测会对同一品种日期重复最多五次，最后只保留一个结果。单次滚动在留出期之前共生成 86,513 条预测，覆盖各品种预热一年后的每个时段。
 #
 # ### 阶数由配置声明，而非搜索确定
 #
 # 阶数从 `setup.yaml` 读取，而非每次重新拟合时，根据当时可用历史逐步搜索得分最高的 `(p, d, q)`。这是模型本身的选择，而非周边代码的选择，因此这里给出作出该决定的测量依据。
 #
-# 在 30 种符合条件的产品上各抽取 8 个重新拟合截点，共搜索 240 次阶数组合。自动选择得到 **34 种不同阶数组合**，而且**没有任何产品在整个遍历过程中保持同一阶数**。
-# 最常见的是 `(2,0,1)`，占搜索次数的 11.7%；`(2,0,2)` 则占 10.4%。最稳定的产品也只在 8 个截点中的 6 个采用同一阶数，其余产品变化更多。
+# 在 30 个符合条件的品种上各取八个均匀分布的重估时点，共执行 240 次 `statsforecast` 逐步 `auto_arima` 搜索，得到 **52 种不同阶数**，没有品种全程使用同一阶数。最常见的 `(2,0,1)` 占 8.3%，其次 `(2,1,2)` 占 6.2%。最稳定品种的八次中有六次选择同一阶数，其他品种变化更多。
 #
 # 在同一序列不断扩大的窗口上，阶数几乎每个月都变化，说明信息准则追踪的是样本本身，而非识别出了稳定结构。这也会使每个区块中的 `arima_carry_forecast` 含义不同，
 # 从而破坏跨章节比较：不同产品的预测，或同一产品在两个周期中的预测，将不再由同一个模型生成。
 #
-# `(2,0,1)` 是众数选择，也是两个无法区分的阶数中更简约的一个。差分阶数并非搜索结果：carry 已是截断在正负 5 之间的滚动 z 分数，输入模型前已经平稳，
-# 因此根据输入的构造方式取 `d=0`。240 次搜索中有 199 次得到相同结果；另外 41 次对有界序列进行了过度差分。
+# `(2,0,1)` 是众数。Carry 输入已是截在正负五之间的滚动 z 分数，作者据此采用 `d=0`。240 次搜索中 144 次也未差分，另外 96 次对这一有界序列作了差分。
 
 
 # %%
@@ -771,7 +749,6 @@ if arima_pl.height:
 # 因此所有汇总结果都同样排除这一分量。
 
 
-
 # %%
 def _fft_window_features(segment: np.ndarray, target_periods: list[int]) -> dict[str, float]:
     centered = segment - segment.mean()
@@ -812,7 +789,6 @@ def _fft_window_features(segment: np.ndarray, target_periods: list[int]) -> dict
 # 窗口每次滑动一个时段，每个结果都写在窗口结束*之后*的那个索引位置，因此时点 `t` 的值绝不会读取时点 `t` 的观测。
 
 
-
 # %%
 def rolling_fft_features(
     signal: np.ndarray,
@@ -850,7 +826,6 @@ def rolling_fft_features(
 # 每次处理一种产品的完整历史。这种变换是 C 节中的例外：它不估计任何参数。ARIMA 拟合权重，C.3 的模型拟合状态均值和转移概率，因此二者都受重新拟合计划约束；
 # 对窗口作变换只是对其中数值进行固定计算，不涉及任何参数。因此可以像滚动均值一样在完整历史上运行一次；同时其窗口只回看过去，所以任一时段的值都不会读取未来数据。
 
-
 # %%
 fft_results = []
 
@@ -876,7 +851,6 @@ for product in ARIMA_PRODUCTS:
 # %% [markdown]
 # 每种产品、每个时段一个值，整个数据框也仅包含这些值。直到 2026-09-04，这些值还会按周期复制，因为周期编号属于下游模型执行连接时使用的键，
 # 每个特征都必须带有该编号。由于这里没有参数估计，各份副本完全相同；复制它们只是为了满足一个如今已不再包含周期编号的键。
-
 
 # %%
 if fft_results:
@@ -954,7 +928,6 @@ if fft_results:
 # **两次拟合得到相同数值。** 参数估计仅使用一个线程。随机种子固定抽取哪个随机数，但不固定运算顺序：k-means 会并行累加距离，浮点加法不满足结合律，
 # 因此多线程拟合得到的初始均值在末位不同，EM 又会把这一差异传递到转移概率中。固定为单线程后，两次运行本笔记本会产生相同的特征值——这正是 E 节内容指纹所要表达的性质。
 
-
 # %% [markdown]
 # **为两种状态赋予稳定标识。** EM 会按其收敛时的任意顺序返回状态；如果没有排序规则，同一个拟合状态在一次估计中可能是状态 0，在下一次估计中却成为状态 1，
 # 以状态命名的特征在序列不同位置就会代表不同含义。排序规则必须与特征名称表达的含义一致：`hmm_carry_regime_prob` 是*高 carry* 状态的概率，
@@ -1012,7 +985,6 @@ print(
 
 # %% [markdown]
 # 平均值本身：覆盖每种产品和每个时段，按规则将此前结算值沿用到后续时段，并对当时可用的数值求均值。
-
 
 # %%
 _basket_grid = (
@@ -1106,7 +1078,7 @@ def hmm_fit(train: np.ndarray) -> tuple[GaussianHMM, np.ndarray]:
     `order` 按升序排列，因此 `order[1]` 对应较高 carry 的状态，也就是 `hmm_carry_regime_prob` 所命名的状态。EM 会按其收敛时的任意顺序返回状态；
     如果没有这条规则，同一个拟合状态在一次估计中可能对应状态 0，在下一次估计中却对应状态 1，导致该列在序列不同位置含义不一。
     """
-# 限制为一个线程，使两次运行得到相同参数；原因见上文。
+    # 限制为一个线程，使两次运行得到相同参数；原因见上文。
     with threadpool_limits(limits=1):
         model = fit_hmm_kmeans_init(train, n_states=HMM_N_STATES, random_state=SEED)
     return model, sort_states_by_mean(model)
@@ -1122,7 +1094,6 @@ def hmm_apply(fitted: tuple[GaussianHMM, np.ndarray], prefix: np.ndarray) -> np.
 # %% [markdown]
 # 种子采用固定常数，而非每个区块单独抽取。每个周期一个种子的 `SEED + fold_idx` 会使各次拟合使用彼此独立的随机抽样；但此处没有周期可供索引，
 # 如果种子随区块编号变化，就会使相邻估计因数据以外的原因而产生差异。
-
 
 # %%
 hmm_series = portfolio_carry_full.sort("timestamp")
@@ -1284,7 +1255,6 @@ hmm_smoothed = walk_forward_feature(
 _both = _valued & ~np.isnan(hmm_smoothed[:, 0])
 _gap = np.abs(hmm_probs[_both, 0] - hmm_smoothed[_both, 0])
 # 概率取值范围的十分之一。它远高于足以令两个答案被视为同一列的水平，又远低于该序列实际显示的 0.74，因此这是证据强度的下限，而非针对测量值拟合出的阈值。
-
 MIN_FORWARD_SMOOTHED_SEPARATION = 0.1
 assert _gap.max() > MIN_FORWARD_SMOOTHED_SEPARATION, (
     f"the forward and smoothed answers differ by at most {_gap.max():.2e} on this series, so "
@@ -1318,7 +1288,6 @@ print(
 # %%
 if len(hmm_pl) > 0:
     # 连续达到这么多个时段就视为足够长，可用于条件判断：一个交易月。
-
     HELD_RUN_SESSIONS = 21
 
     def _run_lengths(states: np.ndarray) -> list[int]:
@@ -1361,7 +1330,6 @@ run_length_table
 # %%
 if len(hmm_pl) > 0:
     # 最近一个评估窗口，依据窗口自身边界命名，而非取自该数据框中已不存在的 fold 列。
-
     viz_split = max(splits, key=lambda item: _as_date(item["val_start"]))
     hmm_viz = hmm_pl.filter(
         (pl.col("timestamp") >= _as_date(viz_split["val_start"]))
@@ -1417,7 +1385,7 @@ if len(hmm_pl) > 0:
             "the short ones included, are in the table above.</sup>"
         ),
     )
-    fig.update_yaxes(title_text="Average carry (spread x12)", row=1, col=1)
+    fig.update_yaxes(title_text="Average carry (annualized log)", row=1, col=1)
     fig.update_yaxes(title_text="P(higher-carry state)", row=2, col=1)
     fig.update_xaxes(title_text="Session", row=2, col=1)
     show_plotly_with_alt(
@@ -1493,7 +1461,6 @@ else:
 # %% [markdown]
 # 表格较长，因此只展示最初和最后五次重新拟合：漂移会在两端显现，而下方图中包含全部数据点。
 
-
 # %%
 hmm_param_display.head(5)
 
@@ -1542,7 +1509,7 @@ if len(hmm_param_df) > 0:
         )
     fig.add_hline(y=0.0, line_dash="dash", line_color=COLORS["neutral"], row=1, col=1)
     fig.update_annotations(font_size=13)
-    fig.update_yaxes(title_text="Average carry (spread x12)", row=1, col=1)
+    fig.update_yaxes(title_text="Average carry (annualized log)", row=1, col=1)
     fig.update_yaxes(title_text="Expected run length (sessions)", rangemode="tozero", row=1, col=2)
     fig.update_xaxes(title_text="Last session behind the estimate", row=1, col=1)
     fig.update_xaxes(title_text="Last session behind the estimate", row=1, col=2)
@@ -1561,18 +1528,16 @@ if len(hmm_param_df) > 0:
         "Two side-by-side line panels against the last session behind each estimate, running "
         "from the end of the burn-in to the start of the holdout, one point per quarterly "
         "refit. The left panel plots average carry in each state: the higher-carry state "
-        "stays above zero and the lower-carry state well below it throughout, and the two "
-        "lines never approach each other. The right panel plots one dotted line per state, "
-        "each the run length that state's own staying probability implies as 1/(1 - p). Both "
-        "stay close together, so the states differ in the carry they carry rather than in "
-        "how long they last.",
+        "sits above zero for most of the span and dips just below it around 2021 and 2022, "
+        "the lower-carry state stays well below zero throughout, and the two lines never "
+        "cross. The right panel plots one dotted line per state, each the run length that "
+        "state's own staying probability implies as 1/(1 - p). The two lines track each "
+        "other between about 50 and 155 sessions, higher before 2020 than after it, so the "
+        "states differ in the carry they carry rather than in how long they last.",
     )
 
 # %% [markdown] tags=["results"]
-# **重新估计带来了什么。** 随着计划推进，两种状态的均值始终相距很远，因此特征在整个序列中的含义保持一致；状态保持概率也只在狭窄范围内波动，
-# 表格将其换算为约一个交易月的预期持续时间。在长达 13 年的扩展窗口中，参数变化如此之小，说明重新估计是低成本的保险，而非特征变化的来源；
-# 但这只适用于当前资产池和信号，不能成为在其他资产池上跳过重新估计的理由。具体数值已列在上方两处表格摘录中，此处不再重复，以免某次运行更新了数值后，
-# 本段还描述着上一次运行的结果。
+# **重新估计的作用。** 滚动过程中两个状态的均值没有交叉，特征含义保持一致。状态保持概率约在 0.98—0.99 之间，对应约两到七个月的持续期，2020 年后较短。十三年扩展窗口中状态均值顺序稳定，说明重估在这个信号和标的范围内更多用于防范变化；这不足以支持在其他数据上省略重估。具体数值见上方两张表，避免重跑后正文引用旧结果。
 
 # %% [markdown]
 # ---
@@ -1632,7 +1597,6 @@ else:
 
 # %%
 # 每个时段只有一个状态值，因此会在该时段的所有产品行中重复。
-
 if len(hmm_pl) > 0:
     base = base.join(hmm_pl, on="timestamp", how="left")
     print(f"HMM features joined: {[c for c in hmm_pl.columns if c != 'timestamp']}")
@@ -1689,7 +1653,6 @@ for col in temporal_cols:
 # %%
 key = ["timestamp", "product", "position"]
 # 该列表由列自动派生而非手工列出，因此上方新增特征时不会被遗漏在“逐列检查值是否存在”的保护逻辑之外。
-
 FEATURE_COLUMNS = [c for c in temporal_features.columns if c not in key]
 duplicate_keys = temporal_features.select(pl.struct(key).is_duplicated().sum()).item()
 assert duplicate_keys == 0, f"{duplicate_keys} duplicate rows on {key}"
@@ -1816,7 +1779,6 @@ print(
 # **边界以结果确定的日期为准，而非作出决策的日期。** 这是本笔记本唯一读取前向收益的地方，因此留出边界在此约束结果，而非参数估计。
 # 日期 `t` 的决策对应一个跨越 `LABEL_HORIZON_SESSIONS` 个时段的前向收益，该收益要到 `t` 之后这么多个时段才确定；因此，最后可评分日期是 B 节打印的 `LAST_SCORABLE_DECISION_DATE`。
 
-
 # %%
 temporal_ic = {}
 ic_table = pl.DataFrame()
@@ -1835,7 +1797,6 @@ def _build_temporal_eval_frame(features_df: pl.DataFrame):
 
     # 仅保留评估行：即所有评估窗口的并集。窗口彼此不重叠，且每个时段如今只对应一个值，而非每周期一个值，因此只需按日期过滤；以前必须分别取出各周期的行，
     # 以免同一时段按覆盖到它的每次拟合重复计数。
-
     in_evaluation = pl.any_horizontal(
         [
             (pl.col("timestamp") >= _as_date(split["val_start"]))
@@ -1900,7 +1861,6 @@ def _compute_temporal_ic_stats(eval_df, feature_cols, label_col):
             # 预测期限设定滞后阶数的下限；若调用自身的规则要求更大值，就会扩大滞后阶数，并通过 `effective_lags` 报告最终采用的值。
             output[feat] = compute_ic_hac_stats(ic_vals, label_horizon=LABEL_HORIZON_SESSIONS)
             # 特征面板在部分时段过稀时，这些时段会因 `min_obs` 被排除，因此平均值基于多少个时段应与 t 统计量一同报告。
-
             output[feat]["n_dates"] = len(ic_vals)
     return output
 
@@ -1992,7 +1952,6 @@ if temporal_ic:
     errors = [1.96 * stats["hac_se"] for _, stats in ic_rows]
     retained = [bool(stats["fdr_significant"]) for _, stats in ic_rows]
     # 通过校正的条形填充，未通过的条形留空：调色板的深色端包含四种彼此难以区分的海军蓝，因此以明度区分。
-
     fill = [
         (COLORS["blue"] if value >= 0 else COLORS["copper"]) if keep else COLORS["silver_muted"]
         for value, keep in zip(values, retained, strict=True)
@@ -2043,21 +2002,16 @@ if temporal_ic:
         fig,
         "Horizontal bar chart of the average rank correlation with the next return, one bar per "
         "temporal feature, sorted from the most positive at the top to the most negative at the "
-        "bottom. Every bar is short, within a few hundredths of zero, and each carries a "
-        "Newey-West whisker several times its own length that crosses zero. "
-        + (
-            "No bar is filled, because none clears the multiplicity-corrected threshold."
-            if n_fdr_sig == 0
-            else f"{n_fdr_sig} filled bars clear the multiplicity-corrected threshold; the "
-            "hollow ones do not."
-        ),
+        "bottom. The top bar, fft_dominant_period, is the only one filled and the longest, at "
+        "about 0.03, and its Newey-West whisker stays to the right of zero. The other six are "
+        "hollow, within a few thousandths of zero, and each carries a whisker many times its "
+        "own length that crosses zero.",
     )
 else:
     print("Chart omitted: no feature produced enough sessions to measure.")
 
 # %% [markdown] tags=["results"]
-# **筛查结果。** 38,244 个近月合约行在 1,285 个评估时段上有收益；9 个特征中只有 7 个可以对产品进行排序。平均秩相关最低为 `fft_energy_63d` 的 -0.031161，
-# 其校正后 t 统计量为 -2.102071；最高为 `fft_dominant_period` 的 0.016074，其 t 统计量为 1.468945。单独检验时有一个特征满足 |t| > 1.96；对 7 个特征进行 Benjamini-Hochberg 校正后，没有任何一个通过。
+# **筛选测量了什么。** 1,285 个评估时段中，38,262 条近月行有收益，九个特征中七个能够跨品种排名。平均秩相关从 `fft_spectral_entropy` 的 -0.004028（校正 t 值 -0.288417），到 `fft_dominant_period` 的 0.030182（t 值 2.779028）。后者单独超过 |t| > 1.96，也通过七项检验的 Benjamini-Hochberg 校正。
 #
 # 阅读图中条形之前，先看表里的两点。每个特征的校正都使用 7 阶滞后，而非标签期限的 5 个时段；这是因为经验规则要求的窗口比单靠重叠所需的更宽，
 # 所以滞后阶数需要报告而不能假定。结果边界移除了 0 行，因为评估窗口本身已经提前结束；此处仍对此作断言，以便窗口变化后该边界仍能生效，而不是因为它今天确实会移除行。

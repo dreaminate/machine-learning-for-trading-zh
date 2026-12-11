@@ -67,15 +67,14 @@ from case_studies.cme_futures.research_workflow import (
     run_official_model_catalog,
     run_resolved_model_requests,
 )
+from case_studies.research import SUPERSEDES_LIVE, population_supersedes
 
 # %% tags=["parameters"]
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_REDUCTIONS: dict = {}
-# 本次运行要替代的种群哈希值，从注册表读取并由人工设置。首次创建种群时取值为 None；
-# 如果重跑后的成员发生变化，而未提供它要替代的种群哈希值，本次重跑就会被拒绝；
-# 拒绝信息会指出所需的值。
-SUPERSEDES_POPULATION: str | None = None
+# 本次替代的总体。`"live"` 在启动时读取当前代；全新检出没有同名总体时不提交替代声明，写入首代。
+SUPERSEDES_POPULATION: str | None = SUPERSEDES_LIVE
 
 # %% [markdown]
 # <a id="declared-requests"></a>
@@ -149,7 +148,9 @@ if EXECUTION_TIER == "canonical":
         requests,
         population_name="cme_futures-sdf-validation-v1",
         resolved_requests=resolved,
-        supersedes=SUPERSEDES_POPULATION,
+        supersedes=population_supersedes(
+            study, name="cme_futures-sdf-validation-v1", declared=SUPERSEDES_POPULATION
+        ),
     )
 else:
     if WORKSPACE is None or not PREVIEW_REDUCTIONS:

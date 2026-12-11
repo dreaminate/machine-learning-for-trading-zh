@@ -1,8 +1,10 @@
-"""账户耗尽本金后，就会在此停止（ml4t/agent-workspace#920）。
+"""An account that loses its capital stops there.
 
-在 `us_firm_characteristics` 的 registry 上测得，2026-09-07：46 个已登记回测的单期收益低于 -100%，
-因此权益会复利穿过零点，`(1 + r)` 会翻转所有后续时期的符号。其中最严重的一例 `e7708f4f376a`
-报告 Sharpe 1.547、CAGR 0.687，总收益 total_return 为 -202.3。下面的序列就是该次运行的收益形态。
+Measured on the `us_firm_characteristics` registry, 2026-09-07: 46 registered
+backtests hold a period return below -100%, so their equity compounds through
+zero and `(1 + r)` inverts the sign of every later period. The worst of them,
+`e7708f4f376a`, reports sharpe 1.547 and cagr 0.687 against a total return of
+-202.3. The series below is that run's shape.
 """
 
 from __future__ import annotations

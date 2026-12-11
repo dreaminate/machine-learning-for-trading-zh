@@ -379,25 +379,9 @@ class CandidateSet:
         return tuple(Result.open(self.study, result_hash) for result_hash in selected)
 
     def _ranked_validation_hashes(self) -> tuple[str, ...]:
-        """按验证集 Sharpe 排序此集合的成员，并以身份打破平局。
+        """按验证 Sharpe 排序，平手按身份决定。
 
-        过去，Sharpe 为 null 只有一种含义——运行未经测量——因此下方通过行数检查拒绝整个集合就是完整的正确处理方式。
-        破产停止机制又赋予 null 第二种含义：权益降至零的路径会有意将 sharpe、sortino、calmar、omega、stability 和
-        tail_ratio 登记为 null，因为该机制正是为了防止对破产路径排序。因此，原有拒绝逻辑开始在它本应保护的情形下触发。
-
-        `ruin` 列用于区分这两种情况；破产成员必须能通过筛选，而不能仅仅被排到末尾：下方会将行数与成员数核对，
-        因此若成员被筛除，集合仍会像以前一样遭到拒绝。
-
-        * ``ruin = 1.0`` 表示破产。排在最后，不会胜过任何成员，也不会由 `best_validation_sharpe` 选中。
-          但它不会使整个集合失效：若一次 sweep 有一个破产成员和十一个未破产成员，后十一个仍能得到正确排名。
-        * Sharpe 为 null 且无破产标记表示未经测量。与之前一样，拒绝该成员。
-
-        在 #920 之前写入的注册表没有 `ruin` 列；这不等于其中没有破产成员。对于这类注册表，null 检查仍是完整规则，
-        也就是写入这些行时采用的规则。
-
-        `cme_futures/research_workflow.py` 中的 `rank_by_validation_sharpe` 会在 preview 路径应用相同规则，
-        两处逻辑必须保持一致。
-        """
+        破产停止机制把净值归零路径的 sharpe、sortino、calmar、omega、stability、tail_ratio 设为空，所以须用 `ruin` 区分破产与未测量。``ruin = 1.0`` 的成员保留并排最后，`best_validation_sharpe` 永不选中；其他成员仍可正常排序。无破产标记而 Sharpe 为空时拒绝。不能简单删掉破产行，因为后续会检查成员数。旧注册表缺少 `ruin` 列时仍按原空值规则判断。预览路径 `cme_futures/research_workflow.py` 的 `rank_by_validation_sharpe` 必须保持一致。"""
         if self.member_kind != "backtest":
             raise ValueError("validation Sharpe ranking requires backtest members")
         table = self.study.backtests.table()
@@ -424,9 +408,11 @@ class CandidateSet:
         if rows.height != len(self.members):
             raise ValueError("candidate set contains an ineligible selection member")
         if rows.height and bool(rows.get_column("_ruined").all()):
-            # 只有当前面存在未破产成员时，把破产成员排在末尾才会保护选择结果。`best_validation_sharpe` 会无条件取首项，
-            # 因此若集合中所有成员都已破产，就会返回一个破产策略——这正是 #920 所要防止的结果，也是通过修复 #920 时发现的情形。
-            # 此时没有可供选择的成员。
+            # 只有前面存在未破产成员时，将破产成员排最后才能保护选择。
+            # `best_validation_sharpe` 总是取首项，
+            # 因此全部成员破产时必须拒绝选择，
+            # 避免排名修正重新选出破产路径。
+            # 此时没有可选成员。
             raise ValueError("candidate set has no solvent member to select")
         if any(not Result.open(self.study, member_hash).complete for member_hash in self.members):
             raise ValueError("candidate set contains an incomplete selection member")

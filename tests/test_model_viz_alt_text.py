@@ -1,11 +1,17 @@
-"""每张模型分析图都必须提供替代文本，且替代文本应根据数据计算生成。
+"""Every model-analysis figure publishes alt text, and that text is computed.
 
-`case_studies/utils/model_viz.py` 会为七个案例研究渲染模型分析图。此前每张图都调用 ``fig.show()``，从而生成不带替代文本的 ``<img>``；因此，这七个笔记本发布的图表都无法由屏幕阅读器描述（ml4t/agent-workspace#899）。
+`case_studies/utils/model_viz.py` renders the model-analysis figures for seven case
+studies. It called ``fig.show()`` for every one of them, which emits an ``<img>`` with
+no alternative text, so all seven notebooks published figures a screen reader cannot
+describe.
 
-本测试分别断言两件事，其中第二项尤为重要：
+These tests assert two separate things, and the second is the one that matters:
 
-1. 每个辅助函数都提供替代文本。
-2. 替代文本必须**根据刚刚绘制的数据生成**，而非使用固定句子。每项测试都会改变输入，并要求替代文本随之改变。固定字符串虽然能通过第 1 项，却会在第 2 项失败；这正是本测试要防范的情况——错误的图表描述比缺少描述更严重。
+1. Every helper publishes alt text at all.
+2. The alt text is **derived from the data just plotted**, not a fixed sentence. Each
+   test changes the input and requires the alt text to change with it. A canned string
+   would pass (1) and fail (2), which is the failure mode worth protecting against -
+   a wrong figure description is a worse defect than a missing one.
 """
 
 from __future__ import annotations

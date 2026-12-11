@@ -35,7 +35,7 @@ def load_cme_futures(
     参数：
         products: 品种代码，例如 ``["ES", "NQ", "GC"]``。
             为 None 时加载全部可用品种。
-        tenors: 合约期限，0 为近月，1 为第二近月，2 为第三近月。
+        tenors: 每个时段的成交量排名，0 表示最活跃合约。期限曲线须按 contract_month 排序，参见 data.futures.contracts.expiry_ordered_curve。
         start_date: 筛选起始日期，格式为 YYYY-MM-DD。
         end_date: 筛选结束日期，格式为 YYYY-MM-DD。
         frequency: ``"daily"``（默认）返回按交易时段对齐的 K 线；
@@ -51,7 +51,7 @@ def load_cme_futures(
 
         日频列：session_date、product、tenor、adj_open、adj_high、
         adj_low, adj_close, raw_open, raw_high, raw_low, raw_close, cum_ratio,
-        volume、bar_count、session_start、session_end。没有单独的
+        instrument_id、raw_symbol、contract_month、volume、bar_count、session_start、session_end。没有单独的
         ``close`` 列：收益率、动量、波动率和标签应使用经过换月连续化调整的 ``adj_close``；
         持有收益、期限结构、展期收益、名义金额和成本应使用反映同期实际交易价格的 ``raw_close``；
         ``adj_close == raw_close * cum_ratio``。
@@ -148,11 +148,11 @@ def _load_cme_futures_daily(
                 "This dataset is generated from hourly futures data.\n"
                 "\n"
                 "Step 1 — Generate daily bars from hourly data:\n"
-                "  python 02_financial_data_universe/code/05_futures_session_aggregation.py\n"
+                "  python 02_financial_data_universe/05_futures_session_aggregation.py\n"
                 "\n"
                 "Step 2 — If hourly data is also missing, download it first:\n"
-                "  python data/futures/download.py --estimate-only\n"
-                "  python data/futures/download.py\n"
+                "  python data/futures/market/download.py --estimate-only\n"
+                "  python data/futures/market/download.py\n"
                 "  (requires DATABENTO_API_KEY in .env)"
             ),
             readme="data/futures/README.md",

@@ -86,6 +86,28 @@ uv run python 12_gradient_boosting/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "12_gradient_boosting"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [偏差与方差的权衡](https://ml4trading.io/primer/the-bias-variance-tradeoff/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+**进阶**
+
+- [时间依赖下的贝叶斯超参数优化](https://ml4trading.io/primer/bayesian-hyperparameter-optimization-under-temporal-dependence/)
+- [金融机器学习中避免泄漏的类别编码](https://ml4trading.io/primer/leakage-safe-categorical-encoding-for-financial-ml/)
+- [损失函数、误差指标及其盲点](https://ml4trading.io/primer/loss-functions-error-metrics-and-what-they-hide/)
+- [正则化几何：Ridge、LASSO 与 Elastic Net 的工作原理](https://ml4trading.io/primer/regularization-geometry-how-ridge-lasso-and-elastic-net-actually-work/)
+- [模型调参中的选择偏差](https://ml4trading.io/primer/selection-bias-in-model-tuning-why-your-best-validation-score-lies/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

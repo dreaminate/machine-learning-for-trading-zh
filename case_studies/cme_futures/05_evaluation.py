@@ -182,7 +182,6 @@ label_col = [c for c in label_df.columns if c not in ("timestamp", "product", "p
 HOLDOUT_START = date(*map(int, eval_config["holdout_start"].split("-")))
 
 # position 全程固定为 0，但仍保留在键中，以确保下方每次连接都使用产物写入时采用的这三列。
-
 JOIN_COLS = ["timestamp", "product", "position"]
 DATE_COL = "timestamp"
 
@@ -196,7 +195,6 @@ DATE_COL = "timestamp"
 #
 # 其中两点会影响后续结果。各板块包含的产品数量不同，因此不论经济含义如何，产品较多的板块对截面排序的影响会大于产品较少的板块。另外，各产品的首个交易时段不同，
 # 所以面板早期参与排序的产品少于后期。
-
 
 # %%
 universe = (
@@ -265,7 +263,6 @@ display(
 # 转换后，这些处理都不再需要。每个拟合特征列现在都按重新拟合计划生成，因此无论在哪里读取都是样本外值；产物也按每个键只保留一行。
 # 剩下的工作是检查当前文件是否确实如此：若其中存在 `fold` 列或重复键，就说明写入逻辑已改变而本单元格尚未同步。
 
-
 # %%
 assert "fold" not in temporal.columns, (
     "model_based.parquet carries a fold column; this notebook reads the fold-free artifact "
@@ -275,7 +272,6 @@ assert temporal.select(JOIN_COLS).is_duplicated().sum() == 0, (
     "model_based.parquet is not one row per (timestamp, product, position)"
 )
 # 原样写出的产物。下方质量门槛读取它，而非筛查用的数据框，因为训练笔记本会读取产物的每一行，而筛查数据框只保留验证窗口。
-
 temporal_artifact = temporal
 temporal_feature_cols = [c for c in temporal.columns if c not in JOIN_COLS]
 val_windows = {
@@ -317,7 +313,6 @@ assert eval_panel[DATE_COL].max() < HOLDOUT_START
 # 开发运行时可缩小资产池以加快速度。保持为零时会保留全部产品。
 # `top_entities` 在并列时按产品代码打破平局，而本地排序没有这样做：在补齐后的网格中，每个产品若覆盖整个窗口，行数都相同，胜出产品就取决于数据框顺序。
 # 两个调用方缩小同一面板且取相同数量时，必须选出相同资产池；否则一个调用方保留的产品在另一个调用方中会连接到空特征，运行虽然正常完成，答案却是错误的。
-
 if MAX_SYMBOLS > 0:
     kept = top_entities(eval_panel, MAX_SYMBOLS, entity_col="product")
     eval_panel = eval_panel.filter(pl.col("product").is_in(kept))
@@ -626,7 +621,6 @@ print(
 #
 # 下方打印三个层级。**未校正**忽略上述两项问题。**Newey-West** 考虑标签窗口重叠，但不考虑检验次数。**错误发现率校正**则同时考虑二者。
 
-
 # %%
 feature_names = list(ic_results.keys())
 p_values = [ic_results[f]["p_value"] for f in feature_names]
@@ -687,7 +681,6 @@ print(f"  uncorrected / false-discovery: {shrinkage(n_significant_naive, n_signi
 #
 # 细线是逐时段 IC，在该纵轴尺度下大多表现为噪声；粗线是约半年窗口的滚动均值，可使阶段性表现显现出来。水平线表示全样本平均值及其 Newey-West 置信区间——
 # 区间刻画平均值的不确定性，而非序列本身的分布；图表正是要显示二者的区别。
-
 
 # %%
 series_features = eval_summary.head(LEADING_FOR_SERIES)["feature"].to_list()
@@ -771,7 +764,6 @@ show_plotly_with_alt(
 # 条形表示平均 IC，并按大小排序；每个条形旁的数值是其 Newey-West t 统计量。本节及下一节中，颜色始终表示同一件事：该特征是否通过错误发现率控制。
 # 二者要结合起来看：条形可能很长，却仍未着色，说明该关联相对其他特征较强，但相对于自身的不确定性仍不够显著。
 
-
 # %%
 top = eval_summary.head(min(RANKED_SHOWN, len(eval_summary))).sort("ic_mean")
 
@@ -797,7 +789,7 @@ fig.update_layout(
     template="ml4t",
     height=620,
     width=900,
-    title_text="Almost nothing here survives false-discovery control",
+    title_text="Mean rank correlation with the forward return, by feature",
     xaxis_title="Mean cross-sectional rank correlation with the forward return",
     xaxis_range=[-ic_span, ic_span],
     yaxis_title="Feature",
@@ -809,9 +801,10 @@ show_plotly_with_alt(
     "Horizontal bar chart of the mean cross-sectional rank correlation with the forward return, "
     "one bar per feature, sorted from the most positive at the top through zero to the most "
     "negative at the bottom, with each bar annotated by its t-statistic. The volatility family "
-    "occupies the positive end and the carry-momentum family the negative end, but every bar is "
-    "small, within a few hundredths of zero. Bars are shaded by whether they clear "
-    "false-discovery control, and almost the whole chart is in the colour that does not.",
+    "occupies the positive end, with carry_21d among it; mom_accel_long sits alone at the "
+    "negative end, with the carry-momentum features above it. Every bar is small, within a few "
+    "hundredths of zero. Bars are shaded by whether they clear false-discovery control, and "
+    "the whole chart is in the colour that does not.",
 )
 
 # %% [markdown]
@@ -821,7 +814,6 @@ show_plotly_with_alt(
 #
 # 上方的平均值基于整个样本区间。这里展示同一指标在各验证窗口内分别计算的结果：每个窗口一个点，并标出中位数。若某特征的点都在零的一侧，整体平均值就能描述它；
 # 若这些点跨越零，平均值就折中了相互矛盾的周期。点和标记由符号一致性筛查所用的同一函数生成，因此标记值始终是旁边所绘窗口值的中位数。
-
 
 # %%
 fold_features = [f for f in eval_summary["feature"].to_list() if f in fold_stats][:FOLDS_SHOWN]
@@ -851,7 +843,7 @@ fig.update_layout(
     template="ml4t",
     height=520,
     width=900,
-    title_text="Most leading features change sign in one window, and a couple never do",
+    title_text="Each leading feature's mean rank correlation, window by window",
     xaxis_title="Mean rank correlation within one validation window (diamond marks the middle one)",
     margin=dict(l=170),
 )
@@ -859,9 +851,10 @@ show_plotly_with_alt(
     fig,
     "Dot plot with one row per leading feature. Each row shows the feature's mean rank "
     "correlation in each validation window as a small grey dot, with an amber diamond marking "
-    "the middle window. A vertical rule marks zero. Most rows have dots on both sides of that "
-    "rule, so the feature's direction reverses from one window to the next; only a couple of "
-    "rows keep every dot on one side. Within a row the dots are spread across much of the "
+    "the middle window. A vertical rule marks zero. Eight of the twelve rows have one dot on "
+    "the far side of that rule and carry_momentum_5d has two, so the feature's direction "
+    "reverses in some window; three rows, ret_252d, carry_21d and mom_accel_long, keep every "
+    "dot on one side. Within a row the dots are spread across much of the "
     "chart's width, so the disagreement between windows is the dominant feature of the "
     "picture rather than the position of any one of them.",
 )
@@ -873,7 +866,6 @@ show_plotly_with_alt(
 #
 # 每个特征一个点，横纵坐标分别是校正前和校正后的 t 统计量。虚线表示二者相等。上半区中位于虚线下方的点，或下半区中位于虚线上方的点，
 # 都表示把重叠观测视为独立时高估了该特征的证据强度。
-
 
 # %%
 fig = go.Figure(
@@ -920,7 +912,7 @@ show_plotly_with_alt(
     "reference line. Every point sits between that line and the horizontal axis rather than on "
     "it, so each corrected value is smaller in magnitude than the uncorrected one, and the gap "
     "widens with distance from the origin. Points are shaded by whether the feature clears "
-    "false-discovery control, and almost all of them are in the colour that does not.",
+    "false-discovery control, and all of them are in the colour that does not.",
 )
 
 # %% [markdown]
@@ -1061,8 +1053,8 @@ show_plotly_with_alt(
     "sign at the primary horizon. In the left panel, measuring the mean rank correlation, the "
     "positive and negative groups stay cleanly on their own sides of zero at both horizons and "
     "no line crosses over. The right panel divides each mean by its spread across windows; the "
-    "same separation holds there, and the negative group sits further from zero on that scale "
-    "than the positive group does.",
+    "same separation holds there, and every line moves toward zero from the shorter horizon "
+    "to the longer.",
 )
 
 # %% [markdown]
@@ -1080,10 +1072,8 @@ show_plotly_with_alt(
 # 每档绘制两个汇总值。**均值**表示持有该档所有产品的组合会取得什么收益；**中位数**代表典型产品。二者不一致时，差异来自少数大额收益，而非关系形态；
 # 秩相关更接近中位数所反映的情况。
 
-
 # %% [markdown]
 # 图中优先展示通过错误发现率控制的特征，其余位置再展示绝对相关性最大的特征，因此即使通过校正的特征很少，图表仍然有信息量。
-
 
 # %%
 fdr_shape = eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list()
@@ -1167,10 +1157,11 @@ if quantile_spreads:
         fig,
         "A grid of small bar charts, one per feature, each showing mean forward return across "
         "the five quintiles of that feature from Q1 to Q5, with a diamond marking the median "
-        "beside every bar. All panels share one vertical scale. The volatility features step "
-        "upward from Q1 to Q5 and the carry-momentum features step downward, each matching the "
-        "sign of its own rank correlation, and the medians track the means. The profiles are "
-        "close to monotonic rather than driven by one extreme quintile.",
+        "beside every bar. All panels share one vertical scale. The four volatility features "
+        "and dist_from_6m_low rise from Q1 to a peak at Q4 and ease at Q5, and mom_accel_long "
+        "steps down, high in Q1 and Q2 and near zero from Q3 on, each matching the sign of its "
+        "own rank correlation. The medians mostly track the means; the Q4 bars of vol_63d and "
+        "dist_from_6m_low run past their markers.",
     )
 
 # %% [markdown]
@@ -1227,7 +1218,6 @@ def assign_feature_family(name: str) -> str:
 families = {feat: assign_feature_family(feat) for feat in all_feature_cols}
 
 # 模型派生列则按生成它们的估计器分组，因为它们共有的是模型，而非底层价格指标。
-
 for feat in temporal_cols:
     if "regime" in feat.lower() or "hmm" in feat.lower():
         families[feat] = "temporal_regime"
@@ -1241,7 +1231,6 @@ for feat in temporal_cols:
 # %% [markdown]
 # 两两相关性只基于部分时段计算，而非使用全部时段。该指标衡量两个特征列之间的相关性，在样本期内变化缓慢，因此只用数百个时段就能达到与全样本相近的估计效果，
 # 而计算成本只是整个面板完整两两相关矩阵的一小部分。
-
 
 # %%
 CORRELATION_SAMPLE_SESSIONS = 200
@@ -1271,7 +1260,6 @@ print(
 # ### 候选特征所属的特征族
 #
 # 每个特征族一行：该族贡献的特征数、平均相关性强度，以及通过错误发现率控制的特征数。平均绝对相关性显示哪些特征族值得关注；带符号的平均值则显示该族总体方向一致还是相互抵消。
-
 
 # %%
 fdr_sig_features = set(eval_summary.filter(pl.col("fdr_sig").fill_null(False))["feature"].to_list())
@@ -1338,20 +1326,17 @@ if ranked_pairs:
     show_plotly_with_alt(
         fig,
         "Horizontal bar chart of pairwise Spearman correlation, one bar per feature pair, "
-        "sorted from the most correlated at the top. Every bar reaches past 0.9 and the "
-        "strongest approaches 1.0, and the bars shorten only slightly down the list, so the "
-        "chart is a nearly flat block rather than a decaying one. The pair labels show why: "
+        "sorted from the most correlated at the top. Every bar but one reaches past 0.9 to the "
+        "right and the strongest approaches 1.0; the exception, fft_spectral_entropy against "
+        "fft_energy_126d, reaches past minus 0.9 to the left. The bars shorten only slightly "
+        "down the list, so the chart is a nearly flat block rather than a decaying one. The pair labels show why: "
         "most are the same quantity at two windows or a level beside its own rank.",
     )
 
 # %% [markdown] tags=["results"]
-# **在这些验证窗口中，carry 特征族呈负向关联；筛查只报告这一结果，不试图解释它。** 教材对 carry 的解释是：近月合约相对于远月合约溢价最大的产品，
-# 会让向后展期的多头持有人获利，因此通常在 carry 排名中做多最靠前的产品。但这些窗口中的排序图显示该特征族方向相反，
-# 其中最强的特征是 carry 的 5 日变化而非其水平——carry 刚刚上升的产品，随后一周表现差于 carry 刚刚下降的产品。
+# **在这些验证窗口中，carry 的水平和变化方向相反。** 经典 carry 解释认为近月比远月贵得越多，滚动持有多头的收益越高，因此排名通常做多高值。水平特征符合这一方向：21 个时段平均的 `carry_21d` 拥有最大的 Newey-West t 值，五个窗口符号一致；`carry_pct` 和 `carry_rank` 同向但更弱。`carry_momentum_5d` 和 `carry_momentum_21d` 却为负，近期 carry 上升的品种下一周表现更差。家族内取平均时，两种方向几乎抵消。
 #
-# 现有证据支持两种解释，但无法将它们区分开：在该资产池和时期，carry 溢价可能不存在或方向反转；也可能是 carry 水平与变化包含不同信息，
-# 将二者并列排序的筛查混合了两种效应。此处无法定论：单一窗口、单一预测期限下的单变量相关性不是解决该问题的工具，包含这两列的模型才是。
-# 筛查应向读者展示相关性符号，而非将它折叠进绝对值排序；这就是排序图保留正负方向的原因。
+# 现有证据允许两种解释：变化体现了独立于 carry 溢价的短期反转，或体现 carry 水平自身的短期均值回归。单变量、单期限的相关筛选无法区分，需由同时包含两类列的模型进一步检验。将两者并列时必须保留符号，所以排名图展示带符号的结果。
 
 # %% [markdown]
 # <a id="6-one-decision-per-feature"></a>
@@ -1410,7 +1395,6 @@ for feat in all_feature_cols:
 #
 # 逐时段相关系数序列以长表形式一并写出。它是上方各标量所汇总的原始数据，也是第 3 节图表的来源。
 
-
 # %%
 ledger_rows = []
 for feat in all_feature_cols:
@@ -1454,7 +1438,6 @@ print(f"Wrote {display_path(EVAL_DIR / 'ic_timeseries.parquet')}, {ic_ts_all.hei
 #
 # ### 各类决定的数量及其进入路径
 
-
 # %%
 decision_summary = (
     triage_ledger.group_by("decision", "note")
@@ -1465,11 +1448,9 @@ with pl.Config(tbl_rows=decision_summary.height, fmt_str_lengths=40):
     display(decision_summary)
 
 # %% [markdown] tags=["results"]
-# **本次筛查作出了什么决定，这些决定有多大分量。** 通过错误发现率控制的特征很少，这是测量方式本身的性质，并非筛查有误。30 种产品之间的秩相关在单个时段所含信息有限，
-# 周频标签窗口相互重叠也使各时段远非独立，因此每个平均值背后的有效样本量只是时段数的一部分。在这种条件下，特征必须很强才能通过多重检验校正。
+# **筛选的结论及其限度。** 此处没有特征通过错误发现率控制。三十个品种的单日秩相关信息有限，周标签互相重叠使交易日也不独立，均值背后的有效样本仅占名义时段数的一部分。因此要通过多重比较校正，关联必须很强。
 #
-# **大多数进入 PROCEED 的特征都通过探索路径。** 五个验证窗口下，符号一致性只有六种可能取值；门槛要求其中三个方向一致，而没有实际内容的关联也约有一半概率达到该门槛。
-# 因此，这条路径可以排除仅在单个阶段出现的相关性，但不能证明更多。若读者把通过此路径提升的特征当作已证实发现，就会被自己的摘要误导；这就是为何要逐行记录进入路径。
+# **进入 PROCEED 的特征全部走探索路径。** 五个验证窗口的符号一致率只有六种取值，门槛是三个窗口同向，纯噪声也约有一半机会达到。它只能排除局限于单次事件的相关性，因此记录每行的进入路径，避免把探索候选误读成已确认发现。
 #
 # 本笔记本不对整个案例作最终判断。逐一筛查特征是必要条件，但不是充分条件；这些特征能否交易，要由后续几本笔记本中的回测决定。
 

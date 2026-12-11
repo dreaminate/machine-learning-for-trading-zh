@@ -660,11 +660,16 @@ labels:
   # 每笔交易在决策时间表上前进多少个时点，使头寸持有一个标签期限且不同持仓互不重叠。
   # 一个 slot 是所声明调仓频率的一个时间间隔，因此步长仅为 `ceil(horizon / cadence)`。
   #
-  # 只有因为 `resolve_rebalance_timestamps` 现在根据声明的频率构建时间表，上述解释才成立。此前，对于每种日内频率，该函数都会原样返回面板时间戳；
-  # 而本面板是分钟数据，因此这些值实际按分钟抽样，而非按 15 分钟决策时点抽样，四个标签中有三个每分钟交易一次（ml4t/agent-workspace#187）。
-  # 数值没有变，改变的是它们所计数的单位。现在每个标签都按自身期限的频率交易（见上方 decision.cadence_by_label），
-  # 因此一个 slot 就是一个持有期，所有标签的步长都是 1。此处被替换的 `fwd_ret_60m: 4` 是按统一的 15 分钟默认频率计算 `ceil(60 / 15)` 得出的；
-  # 现在频率由标签配置承载，第 18 章网格中的方案也使用同一机制，而它们与默认设置的差异恰好就在这一项。
+  # That reading is only true because `resolve_rebalance_timestamps` now builds the schedule
+  # from the declared cadence. It used to return the panel's own timestamps unchanged for
+  # every intraday cadence, and this panel carries every minute, so these values thinned
+  # minutes rather than fifteen-minute slots and three of the four labels traded every
+  # minute. The values did not change; what they count did.
+  # Every label now trades on a cadence equal to its own horizon (decision.cadence_by_label
+  # above), so one slot is one holding period and no label needs a multi-slot step. The
+  # `fwd_ret_60m: 4` this replaces was `ceil(60 / 15)` against a single fifteen-minute
+  # default; the cadence carries that now, and carries it for the Ch18 sweep arms too,
+  # which differ from the default in exactly this token.
   rebalance_step:
     fwd_ret_15m: 1
     fwd_ret_5m: 1
@@ -691,10 +696,13 @@ modeling:
     # `fwd_ret_5m` 为 5 个，`fwd_ret_60m` 为 60 个，从而与各自标签期限准确对应。单一窗口数量只能适用于其中一种标签。
     # 第 0 折的主要标签约有 271,000 个窗口；该计数在运行时计算并打印，而非写死在这里，因为各折长度不同，窗口数量也随之不同。
     #
-    # 这取代了 `max_train_sequences: 750000`。该参数自最初发布起一直未变，并延续到第 6 阶段重建——重建时各折也随之调整——
-    # 因此它从未由数据推导。在 750,000 的设置下，每 5.4 分钟就抽取一个窗口，密于 15 分钟标签期限，
-    # 导致相邻训练窗口的标签重叠；额外增加的 2.8 倍窗口只是重复表示批次中已有的样本。这并非错误——相关样本不等于无效样本——
-    # 但这个数值没有依据，而且它属于训练身份的一部分（ml4t/agent-workspace#1015）。
+    # This replaces `max_train_sequences: 750000`, which had been carried unchanged since
+    # the original release and through the stage-06 rebuild that moved the folds underneath
+    # it, so nothing derived it. At 750,000 a window was drawn every 5.4 minutes, finer than
+    # the 15-minute horizon, so neighbouring training windows carried overlapping labels and
+    # the extra 2.8x of them were re-presentations of examples already in the batch. That is
+    # not wrong - correlated examples are not invalid ones - but it was a number with no
+    # argument behind it, and the number is part of the training identity.
     #
     # 仍可使用 `max_train_sequences`；案例研究若需要重叠采样，可声明该参数：它固定样本数，窗口间距则随之确定。两种设置互斥。
     train_sequence_stride_horizons: 1

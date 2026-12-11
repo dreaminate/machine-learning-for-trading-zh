@@ -110,13 +110,12 @@ print(top_preds.select(["source", "sharpe"]))
 # %%
 prices = load_backtest_prices_for(CASE_STUDY_ID, LABEL, split="validation", max_symbols=MAX_SYMBOLS)
 
-# `MAX_SYMBOLS` 会缩小价格面板；在运行规格声明这一点之前，该缩减并未纳入 `backtest_hash`：使用相同预测进行的缩减运行和全量运行会得到相同哈希，因此第二次运行会直接复用第一次的结果，缩减没有带来任何收益（ml4t/agent-workspace#911）。在计算哈希之前于此处声明该参数后，缩减运行会拥有自己的身份；`run_backtest` 会检查价格面板是否符合声明，并将预测限制到该股票池，因此扫描实际排序的横截面与声明一致，上方的 `n_assets` 也描述同一股票集合。全量运行不声明缩减，并与此前字节级相同。
-# 缩减运行属于预览运行。标准等级会拒绝它，以免缩减结果进入生成教材数值的注册表，也避免两种总体进入同一注册表相互排序：`resolve_best_predictions` 会对某条预测对应的所有回测取 MAX(sharpe)，若少数股票上的 Sharpe 超过全量面板的结果，就会使该配置领先。`us_equities_panel` 16–19 已采用这种方式拒绝该参数；`canonically_refused_parameters` 会从源码读取拒绝规则，因此标准测试夹具会删除该参数名称，而不是传给一个会在首个单元格报错的笔记本。
+# `MAX_SYMBOLS` 缩小价格面板，必须在计算 `backtest_hash` 前写入规格。否则相同预测上的缩小与完整运行哈希相同，后者会误用前者结果。`run_backtest` 核验声明并缩小预测，保证扫描横截面与 `n_assets` 一致，完整运行则不附加声明。缩小运行仅用于预览，规范层拒绝它，避免 `resolve_best_predictions` 对每份预测取 MAX(sharpe) 时，让少数标的上的 Sharpe 与全量结果竞争。`us_equities_panel` 的 16—19 已采用此规则，`canonically_refused_parameters` 从源码读取拒绝参数，使规范夹具不传入它。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 TRADED_UNIVERSE = traded_universe_declaration(prices) if MAX_SYMBOLS else None

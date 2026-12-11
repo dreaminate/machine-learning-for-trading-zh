@@ -193,8 +193,8 @@ def _unwrapped(text: str) -> str:
 @pytest.mark.parametrize(
     "phrase",
     [
-        "The path filter is a PR economy: it skips jobs a PR's diff cannot have broken.",
-        "~26 of 28 jobs were skipped and the green badge reported on the one or two that ran",
+        "路径过滤器是为 PR 节省资源：跳过 PR 差异不可能破坏的任务。",
+        "28 个任务中约 26 个被跳过，绿色徽章反映的只是实际运行的一两个",
     ],
 )
 def test_the_phrases_the_report_quotes_are_still_in_the_workflow(phrase: str) -> None:

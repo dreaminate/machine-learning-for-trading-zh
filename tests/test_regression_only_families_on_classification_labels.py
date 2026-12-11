@@ -1,16 +1,29 @@
-"""若模型族运行器拒绝类别目标，就不得在分类标签下声明该模型族。
+"""A family whose runner refuses a class target must not be declared on a classification label.
 
-此代码库中有两个模型族只拟合回归估计器，遇到分类目标都会拒绝，而不会调整模型：
+Two families in this corpus fit regression estimators only, and both refuse rather than adapt:
 
-* ``causal_dml`` 会将两个 DML 干扰模型都构建为 ``HistGradientBoostingRegressor``
-  （``case_studies/utils/causal.py``），完全没有分类分支。
-* ``deep_learning`` 会在 ``resolve_model_request`` 内明确拒绝：``case_studies/utils/deep_learning.py:374`` 中提示 "sequence runner currently supports regression labels only"，因此在分类标签下声明配置会在计划阶段停止。
+* ``causal_dml`` builds both DML nuisance models as ``HistGradientBoostingRegressor``
+  (``case_studies/utils/causal.py``) and has no classification branch at all.
+* ``deep_learning`` refuses explicitly - ``case_studies/utils/deep_learning.py:374``, "sequence
+  runner currently supports regression labels only" - inside ``resolve_model_request``, so a
+  declared configuration on a class label stops at planning.
 
-这两种拒绝都不会浪费拟合计算，因此相关声明一直留存：这些配置从未运行，也就没有报错。它们造成的问题在于菜单声明不实。下一个读者会比较配置声明与注册表内容，发现缺少成员后就扩展笔记本以生成这些结果；对 ``causal_dml`` 而言，这意味着将回归器拟合到类别目标，并将结果登记为标准因果估计；对 ``deep_learning`` 而言，则可能悄然缩减到回归标签，或在前几个模型族已经完成拟合后，于计划阶段停止。这是 ml4t/agent-workspace#396 所述问题；当序列模型族也出现同样情况后，问题范围随之扩大。
+Neither refusal costs a fit, and that is why these declarations survive: nothing runs them, so
+nothing complains. What they cost is the declared menu. The next reader compares what the
+config declares against what the registry holds, sees members missing, and extends a notebook
+to produce them - which for ``causal_dml`` means fitting a regressor to a class target and
+registering the result as a canonical causal estimate, and for ``deep_learning`` means a run
+that either narrows to the regression labels silently or stops at planning after the earlier
+families have already been fitted. That is the causal_dml defect, generalized once the same
+shape turned up in the sequence family.
 
-``linear`` 和 ``gbm`` 不属于检查对象：二者都有实际的分类分支，且分类标签有意声明了它们。
+``linear`` and ``gbm`` are not the target: both have real classification branches, and the
+classification labels declare them on purpose.
 
-分类标签通过 ``config/setup.yaml`` 中的 ``labels.classification_eval_label`` 字段识别，该字段会指定各类别标签所依据的连续收益。这是代码库自身对分类标签的声明，因此检查不依赖标签名称的具体写法。
+A classification label is identified by ``labels.classification_eval_label`` in
+``config/setup.yaml``, which names the continuous return each class target is derived from.
+That is the corpus's own declaration of which labels are classification, so the check does not
+depend on how a label happens to be named.
 """
 
 from __future__ import annotations
@@ -71,7 +84,7 @@ def test_no_regression_only_family_on_a_classification_label(
     case_study: str, label: str, family: str
 ):
     if (case_study, label, family) in KNOWN_UNFIXED:
-        pytest.skip(f"{case_study}/{label} declares {family}: known unfixed instance of #396")
+        pytest.skip(f"{case_study}/{label} declares {family}: known unfixed instance")
     assert not _declares(case_study, label, family), (
         f"{case_study}/config/training/{label}.yaml declares `{family}` on a classification "
         f"label, and {REGRESSION_ONLY_FAMILIES[family]}"

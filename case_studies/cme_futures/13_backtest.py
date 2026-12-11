@@ -54,7 +54,7 @@ from case_studies.cme_futures.research_workflow import (
     run_official_backtest_requests,
     strategy_request_frame,
 )
-from case_studies.research.population import supersedes_for_run
+from case_studies.research.population import SUPERSEDES_LIVE, supersedes_for_run
 from case_studies.utils.sweep_config import get_top_k_values_for
 
 # %% tags=["parameters"]
@@ -63,13 +63,13 @@ WORKSPACE: str | None = None
 PREVIEW_LABELS: list[str] = []
 PREVIEW_MAX_PREDICTIONS = 0
 
-# 基线种群以其名称为键保持不可变，因此若本次运行的成员发生变化，就必须说明它将退役哪一代。任何上游变更都可能改变回测身份：修正标签、修改核算字段，或在重置注册表后重跑，都会使同一名称对应不同的成员列表；若未说明替代对象，`OfficialPopulation.create` 会拒绝写入。此处以字面量声明该参数，使按当前提交版本运行笔记本时会重新计算已有记录中的种群。首次创建快照时留空。
+# 基线总体的名称绑定不可变。标签、核算字段或注册表重置后重跑使成员身份改变时，`OfficialPopulation.create` 要求说明替代哪一代。`"live"` 在启动时解析当前代，全新检出没有旧代时直接创建首个快照。
 BASELINE_POPULATION = "cme_futures-signal-validation-v1"
-SUPERSEDES_BASELINE_POPULATION: str = ""
+SUPERSEDES_BASELINE_POPULATION: str = SUPERSEDES_LIVE
 
-# 本笔记本冻结的逐标签候选集也以名称为键保持不可变，理由与上述种群相同：若名称已存在而成员列表发生变化，`CandidateSet.create` 会拒绝写入。此前没有参数传入该函数，因此任何成员变动的运行——扩大扫描范围必然会造成这种变化——都会在拟合完成后的冻结步骤停止，且没有参数可以处理这种情况。
+# 每个标签冻结的候选集合也按名称保持不可变，`CandidateSet.create` 拒绝同名不同成员。此前没有参数传到该入口，扩宽扫描改变成员后会在拟合完成、冻结集合时失败。
 #
-# 每个名称都映射到本次运行要退役的版本。`"live"` 会沿用系谱并查询当前版本，因此不会过期；若直接指定最新版本，只有在下次发布之前才有效，因为 `create` 只接受当前版本。该声明会经由 `candidate_set_supersedes` 解析，而不是直接传入；因此，读者从无版本可替代、通常甚至没有 `candidate_sets` 表的干净副本运行时，会发布第一代，而不会遭到拒绝。成员未变的重跑不会读取该参数：候选集哈希由成员及其约定计算，现有名称绑定会返回已有结果。
+# 每个集合名称映射到待替代的代。`"live"` 根据谱系读取当前代，避免固定哈希下次发布后过期。`candidate_set_supersedes` 在全新克隆没有旧代、甚至没有 `candidate_sets` 表时不提交替代声明。原样重跑由成员和契约算出的集合哈希命中现有绑定，无需替代。
 SUPERSEDES_CANDIDATE_SETS: dict[str, str] = {
     "cme_futures-signal-fwd_ret_5d-v1": "live",
     "cme_futures-signal-fwd_ret_21d-v1": "live",

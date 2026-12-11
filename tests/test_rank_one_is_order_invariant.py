@@ -1,8 +1,14 @@
-"""报告的获胜项应由数据决定，而非由数据帧的行顺序决定。
+"""The reported winner is a function of the data, not of how the frame arrived.
 
-`ml4t/agent-workspace#333` 涉及这样一类问题：一个显式保护措施（如随机种子或排序）固定了随机性的一个维度，却放任另一个维度变化。此处的保护措施是 `sort(by, descending=True)`，但它没有处理并列值：`head(1)` 会返回恰好排在最前面的并列行，因此案例研究报告的配置器或 overlay 会在数值完全相同的运行之间变化。
+This is the class where a visible precaution - a seed, a sort - pins one
+dimension of randomness and leaves another free. Here the precaution is `sort(by,
+descending=True)`, and what it leaves free is the tie: `head(1)` then returns whichever tied
+row happened to come first, so the allocator or overlay a case study reports moves between
+runs that computed identical numbers.
 
-这些指标的精确并列真实存在，并非假设：2026-09-11 的九个现行注册表中，有 14 组（案例研究、阶段）至少出现一组完全相同的 Sharpe，重复次数最多为 6；其中一个阶段的两行并列最高。
+Exact ties in these quantities are measured, not hypothetical: across the nine live registries
+on 2026-09-11, 14 (case study, stage) pairs hold at least one exactly repeated Sharpe, with
+multiplicity up to 6, and one stage holds two rows tied at the maximum.
 """
 
 from __future__ import annotations

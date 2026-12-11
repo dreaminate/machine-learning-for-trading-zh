@@ -1,6 +1,13 @@
-"""破产回测排在末位；未测量的回测仍会使排名被拒绝。
+"""A bankrupt backtest ranks last; an unmeasured one still refuses the ranking.
 
-ml4t/agent-workspace#1079。对于资金权益降至零的路径，破产止损（#920）会有意将 `sharpe` 登记为空值，因为破产路径不应产生可排名的 Sharpe。`rank_by_validation_sharpe` 此前会将空 Sharpe 视为“未测量”并拒绝整个排名；因此，若扫描中有一个破产成员和多个有偿付能力的成员，就会导致所有成员都无法排名。CI 运行 34157373964 中观察到该问题：#1003 允许扫描登记真实交易回测后，cme_futures 的 14_portfolio_management、15_risk_management、16_costs 和 19_strategy_analysis 都因此失败。
+The ruin stop registers `sharpe` as null for a
+path whose equity reached zero, on purpose - a bankrupt path must not produce a
+rankable Sharpe. `rank_by_validation_sharpe` read a null Sharpe as "not measured"
+and refused the whole ranking, so a sweep with one bankrupt member and several
+solvent ones ranked nothing at all. Measured on CI run 34157373964, where
+cme_futures 14_portfolio_management, 15_risk_management, 16_costs and
+19_strategy_analysis all failed at that refusal once the feasibility fix let the sweep register
+backtests that trade.
 """
 
 from __future__ import annotations
@@ -79,7 +86,7 @@ def test_a_null_ruin_flag_is_not_a_bankruptcy() -> None:
 
 
 def test_a_registry_without_the_column_keeps_the_old_rule() -> None:
-    """写入时间早于 #920：当时根本没有 `ruin` 列，因此空 Sharpe 只有一种含义。"""
+    """Written before the ruin stop: no `ruin` column at all, so a null Sharpe means one thing."""
     rows = [("measured", 0.5, None), ("unmeasured", None, None)]
     with pytest.raises(ValueError, match="no validation Sharpe recorded"):
         _rank(rows, ["measured", "unmeasured"], with_ruin=False)

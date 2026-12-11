@@ -459,9 +459,13 @@ def test_the_continuous_return_label_is_read_from_the_isolated_output_root(
 
 
 class TestAnAllocationThatProducedNoTargetIsRefused:
-    """任何调仓点都没有目标权重，表示结果缺失，而不是 Sharpe 为 0.0。
+    """A run with no target weight at any rebalance is an absence, not a Sharpe of 0.0.
 
-    `_refuse_an_allocation_that_produced_no_target` 会在 `register_backtest_run` 前立即运行，因此该行不会进入 registry。这一点很重要，因为下游没有任何逻辑会将它从试验数量中筛除：`cohort_metrics` 会直接从 `backtest_runs` 列出 cohort 成员，没有零交易例外，因此这个缺失结果会与旁边每个真实候选项一起被计为一次试验（ml4t/agent-workspace#1004）。
+    `_refuse_an_allocation_that_produced_no_target` runs immediately before
+    `register_backtest_run`, so the row never reaches the registry. It matters because nothing
+    downstream filters it out of the trial count: `cohort_metrics` lists cohort members straight
+    from `backtest_runs` with no zero-trade clause, so an absence is counted as a trial against
+    every real candidate beside it.
     """
 
     @staticmethod

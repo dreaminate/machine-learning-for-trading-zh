@@ -90,8 +90,8 @@ from case_studies.research import causal_supersedes
 EXECUTION_TIER = "canonical"
 WORKSPACE: str | None = None
 PREVIEW_REDUCTIONS: dict = {}
-# 本次运行将其退役：区块置换反证现在比较 HAC t 统计量，而不是原始效应，因此 CAUSAL_RUNNER_VERSION 已更新，所有因果身份也随之变化。此处列出的行保存了根据收窄后的安慰剂效应计算的 p 值；本次运行将它们替代，而不是修正它们，因为变化的是统计量，而不是算术计算。上述值于 2026-09-10 按标签从每个注册表当前的 canonical 身份中读取。
-SUPERSEDES_CAUSAL: str = '{"fwd_ret_5d": "4abb82b8141c", "fwd_ret_21d": "ac5c1a480d24"}'
+# 本次替代的估计使用了修正前的 carry 到期顺序和日面板换月因子。两项修改同时改变特征、标签及因果身份。这里于 2026-12-02 从注册表读取各标签当前的规范身份。
+SUPERSEDES_CAUSAL: str = '{"fwd_ret_5d": "a50a55ef32e8", "fwd_ret_21d": "8d7cc0d7a423"}'
 
 # %% [markdown]
 # <a id="resolve-the-estimands"></a>

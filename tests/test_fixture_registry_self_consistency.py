@@ -6,10 +6,9 @@ cannot tell apart from a pipeline failure:
 
 * a ``prediction_metrics`` row measuring a file 32x larger than the ``predictions.parquet``
   it sits beside, so ``16_strategy_simulation/08_signal_method_comparison`` rejects the
-  pair it is given (ml4t/agent-workspace#286), and
+  pair it is given, and
 * a ``run_log/predictions/<hash>/`` no registry row names, left behind when a re-sample
-  rewrote the registry after a generation had written the artifact
-  (ml4t/agent-workspace#1081).
+  rewrote the registry after a generation had written the artifact.
 
 Both are properties of the committed fixture rather than of any code path, so this module
 reads the fixture itself. ``tests/reconcile_fixture_registry.py`` is what repairs a
@@ -30,10 +29,10 @@ import polars as pl
 import pytest
 
 from case_studies.utils.notebook_contracts import defined_ic
+from tests.fixture_registry import unaddressed_run_dirs
 from tests.reconcile_fixture_registry import (
     _resolve,
     _spec_context,
-    prediction_dirs,
     shipped_predictions,
 )
 
@@ -53,31 +52,26 @@ def _case_studies(intermediates_dir: Path | None) -> list[Path]:
     )
 
 
-def _registered(case_dir: Path) -> set[str]:
-    db = sqlite3.connect(f"file:{case_dir / 'run_log' / 'registry.db'}?mode=ro", uri=True)
-    try:
-        return {str(row[0]) for row in db.execute("SELECT prediction_hash FROM prediction_sets")}
-    finally:
-        db.close()
+def test_no_run_log_directory_is_unreachable(intermediates_dir):
+    """A training, prediction or backtest directory no registry row names is reachable by
+    nothing.
 
-
-def test_no_prediction_directory_is_unreachable(intermediates_dir):
-    """A directory no ``prediction_sets`` row names is addressable by nothing.
-
-    Every reader resolves a prediction by hash out of the registry, so an unnamed
-    directory is not a spare artifact - it is bytes in the fixture that no code path can
-    ever open, and its presence makes the tree look richer than it is.
+    Every reader resolves a run by hash out of the registry, so an unnamed directory is
+    not a spare artifact - it is bytes in the fixture that no code path can ever open,
+    and its presence makes the tree look richer than it is. An unnamed training
+    directory also stops the next generation: ``register_training_run`` refuses a spec
+    whose hash already has a different ``spec.json`` on disk.
     """
-    unreachable = {}
-    for case_dir in _case_studies(intermediates_dir):
-        registered = _registered(case_dir)
-        orphans = sorted(set(prediction_dirs(case_dir)) - registered)
-        if orphans:
-            unreachable[case_dir.name] = orphans
+    unreachable = {
+        case_dir.name: found
+        for case_dir in _case_studies(intermediates_dir)
+        if (found := unaddressed_run_dirs(case_dir))
+    }
     assert not unreachable, (
-        "prediction directories with no registry row: "
+        "run_log directories with no registry row: "
         + "; ".join(
-            f"{name} {len(hashes)} ({hashes[0]}...)" for name, hashes in unreachable.items()
+            f"{name} " + ", ".join(f"{sub} {len(h)} ({h[0]}...)" for sub, h in found.items())
+            for name, found in unreachable.items()
         )
         + ". Run tests/reconcile_fixture_registry.py --apply."
     )

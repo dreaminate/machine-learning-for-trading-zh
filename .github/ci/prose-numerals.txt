@@ -1,9 +1,5 @@
-# 中文版 N1/N2 基线：未标记的 Markdown 正文中已有的小数和百分比。
-# 每行依次为 Jupytext 源文件路径、数值和出现次数，以制表符分隔。
-# 基于现有中文译本盘点，按上游 74a9c466 的变动移除已消失的记录。
-# 重新执行 Notebook 时，将手写的结果移入图、表或带 results 标签的单元，
-# 并同步降低次数或删除该行。新增的结果数值应由运行时数据生成。
-# 查看单个文件的差异：python .github/scripts/check_prose_numerals.py <path>
+# 中文正文中现存的小数与百分比，按上游 0913839d 的内容更新。
+# 路径、数值、次数以制表符分隔；新增结果应放入图表或 results 单元。
 01_process_is_edge/macro_regimes.py	10%	1
 02_financial_data_universe/02_corporate_actions.py	0.1%	1
 02_financial_data_universe/07_sp500_options_eda.py	100%	1
@@ -118,11 +114,10 @@ case_studies/cme_futures/02_labels.py	0.06%	1
 case_studies/cme_futures/02_labels.py	99.39%	1
 case_studies/cme_futures/02_labels.py	99.85%	1
 case_studies/cme_futures/03_financial_features.py	99.44%	1
-case_studies/cme_futures/04_model_based_features.py	10.4%	1
-case_studies/cme_futures/04_model_based_features.py	11.7%	1
-case_studies/cme_futures/04_model_based_features.py	99.3%	1
-case_studies/cme_futures/04_model_based_features.py	99.87%	2
+case_studies/cme_futures/04_model_based_features.py	99.87%	1
 case_studies/cme_futures/05_evaluation.py	5%	1
+case_studies/cme_futures/07_gbm.py	1.5	1
+case_studies/cme_futures/07_gbm.py	2.5	1
 case_studies/cme_futures/11_causal_dml.py	0.14	1
 case_studies/cme_futures/11_causal_dml.py	0.52	1
 case_studies/cme_futures/12_model_analysis.py	0.0099	1

@@ -234,10 +234,11 @@ jobs:
           schedule="${{ github.event_name == 'schedule' }}"
           after_docker="${{ github.event_name == 'workflow_run' }}"
           run_all="${{ github.event.inputs.run_all }}"
-          # 推送到 `main` 时运行完整矩阵，不作过滤。路径过滤用于节省 PR 开销，
-          # 跳过其差异不可能影响的作业。在 `main` 上，这种节省没有收益，却会
-          # 丢失信号：普通推送不涉及共享路径，28 个作业中约 26 个会被跳过，
-          # 绿色标记只反映运行的一两个作业。曾有十个笔记本作业在 `main` 上
+          # 推送到 `main` 时运行完整矩阵，不作过滤。
+          # 路径过滤器是为 PR 节省资源：跳过 PR 差异不可能破坏的任务。
+          # 在 `main` 上，这种节省没有收益，却会丢失信号。普通推送不涉及共享路径，
+          # 28 个任务中约 26 个被跳过，绿色徽章反映的只是实际运行的一两个。
+          # 曾有十个笔记本作业在 `main` 上
           # 长期失败，却没有机制报告。
           main_push="${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}"
           all="false"
@@ -456,6 +457,12 @@ jobs:
       #（#433）。检查只使用标准库且立即完成，因此在安装任何内容之前运行。
       - name: Every tracked path is checkout-able on Windows (#433 regression gate)
         run: python .github/scripts/check_windows_safe_paths.py
+      # Issue numbers from the private tracker mean nothing to a reader of this
+      # repository. Stdlib-only and instant, like the check above.
+      - name: No tracked file cites the private issue tracker
+        run: |
+          python .github/scripts/check_private_tracker_refs.py --selftest
+          python .github/scripts/check_private_tracker_refs.py
       - name: Install guard deps
         # 只需 jupytext：check_notebook_pair_sync.py 会调用 `jupytext` 可执行
         # 文件，因此它必须位于 PATH 中。有意不使用完整项目环境，使检查保持约一分钟。
@@ -485,11 +492,12 @@ jobs:
         run: |
           source .venv/bin/activate
           python .github/scripts/check_import_resolution.py
-      # 用一个整型常量下标访问由另一个常量构建的容器，形成了无人检查的耦合：
-      # `STATE_COUNTS = [2, 3, 4]` 填充字典，`N_STATES = 2` 从中读取。修改任一
-      # 常量，笔记本下次运行就会抛出 KeyError，而 ruff、格式化器、py_compile
-      # 和 tests/overrides.yaml 仍全部通过。四轮审阅产生了五次此类执行失败
-      #（ml4t/agent-workspace#1128）。
+      # An int constant subscripting a container built from a SECOND constant is
+      # a coupling nothing checks: `STATE_COUNTS = [2, 3, 4]` fills a dict and
+      # `N_STATES = 2` reads it back. Edit either and the notebook raises
+      # KeyError the next time it runs, while ruff, the formatter, py_compile and
+      # tests/overrides.yaml all stay green. Four review rounds produced five
+      # execution failures of this shape.
       #
       # 只使用标准库分析 AST，不导入或执行任何内容，因此放在此处，而非构建后的
       # 镜像内。先运行 `--selftest`：只有证明规则能在构造用例上检出失败，才值得
@@ -499,10 +507,11 @@ jobs:
           source .venv/bin/activate
           python .github/scripts/check_constant_subscripts.py --selftest
           python .github/scripts/check_constant_subscripts.py
-      # 无法看见图的读者会得到替代文本；若文本描述了单元从未绘制的图，传达的
-      # 就是错误信息，而非较少的信息。此处其他检查均无法发现：将“热图”改写为
-      # “分组柱状图”不改变代码，ruff、格式化器和笔记本测试仍全部通过
-      #（ml4t/agent-workspace#1164）。
+      # Alt text is what a reader who cannot see the figure is handed instead of it, so
+      # alt text naming a chart the cell never draws tells that reader something false
+      # rather than something less. Nothing else here can see it: a prose rewrite that
+      # swaps "heatmap" for "grouped bars" changes no code, so ruff, the formatter and
+      # the notebook tests all stay green.
       #
       # 此处只检查该条款中机器可判定的三分之一，而非全部。它源自更广泛的文字
       # 扫描，后者在本仓库报告 1,237 项违规，其中 603 项来自同一条代码单元注释块

@@ -154,6 +154,20 @@ MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 25_live_trading/01_unified_fra
 - `ib_async`: Interactive Brokers connection
 - `python-okx`: OKX exchange SDK (used by notebook 09)
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**进阶**
+
+- [交易系统中的现有模型、挑战模型与影子评估](https://ml4trading.io/primer/champion-challenger-evaluation-and-shadow-mode-in-trading-systems/)
+- [训练与服务偏差、时点连接和特征库](https://ml4trading.io/primer/training-serving-skew-point-in-time-joins-and-feature-stores/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

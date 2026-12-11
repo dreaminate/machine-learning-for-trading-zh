@@ -1,12 +1,21 @@
-"""共享逻辑回归预设不得固定使用 `liblinear`，因为这些标签是多分类的。
+"""No shared logistic preset may pin `liblinear`, because these labels are multiclass.
 
-四个案例研究会拟合 `logistic_l1_*` 预设，其方向标签包含三个取值（-1、0、1），而非两个。scikit-learn 1.8 会将多分类 `liblinear` 变成硬错误；#740 已将本仓库的最低版本提高到 1.7，因此再过一个版本，弃用项就会导致上述所有案例研究无法运行。
+Four case studies fit the `logistic_l1_*` presets, and their direction labels take three
+values (-1, 0, 1) rather than two. scikit-learn 1.8 makes multiclass `liblinear` a hard
+error, and #740 already moved this repo's floor to 1.7, so the deprecation is one release
+away from breaking every one of them.
 
-第二个原因是速度问题，这也是实际耗时的来源。`liblinear` 使用单线程坐标下降，在此数据上的复杂度约为 N^1.4。对 nasdaq100_microstructure 的 `fwd_dir_15m` 面板进行测量，C=100 时 L1 在 400k 行上耗时 144.4 秒，在 1.2M 行上耗时 716.9 秒；而 `saga` 在 `tol=1e-2` 时分别耗时 11.0 秒和 44.8 秒。按此推算，完整 16.9M 行数据下每个配置约需 8 小时，而 saga 约需 20 分钟；事实上，`06_linear` 曾运行 7 小时 23 分钟后被终止，当时恰好还剩这两个配置未完成。
+Speed is the second reason and it is the one that was actually costing time. `liblinear` is
+single-threaded coordinate descent scaling about N^1.4 on this data. Measured on
+nasdaq100_microstructure's `fwd_dir_15m` panel, L1 at C=100: 144.4 s at 400k rows and 716.9 s
+at 1.2M, against 11.0 s and 44.8 s for `saga` at `tol=1e-2`. That extrapolates to roughly
+eight hours per configuration at the full 16.9M rows against about twenty minutes - and
+`06_linear` did run 7h23m before being killed with exactly these two configurations
+unfinished.
 
-本测试要拒绝的补救方案正是 `OneVsRestClassifier(liblinear)`。它能在完全保留目标函数的情况下消除弃用警告，因为 liblinear 多分类本就采用 one-vs-rest；因此这种方案仍会耗时 8 小时。
-
-参考：ml4t/agent-workspace#1040。
+`OneVsRestClassifier(liblinear)` is the fix this test is written to refuse. It silences the
+deprecation while preserving the objective exactly, because liblinear multiclass already is
+one-vs-rest - so it keeps the eight hours.
 """
 
 from __future__ import annotations

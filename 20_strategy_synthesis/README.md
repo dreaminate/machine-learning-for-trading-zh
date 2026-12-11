@@ -72,6 +72,37 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "20_strategy_synthesis"
 
 下游依赖：无。第 20 章是整条工作流的综合收尾。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [多重检验与研究者陷阱](https://ml4trading.io/primer/multiple-testing-and-the-researchers-trap/)
+- [Sharpe 比率的定义、年化与估计噪声](https://ml4trading.io/primer/sharpe-ratio-definition-annualization-and-estimation-noise/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+
+**进阶**
+
+- [从信息系数到信息比率](https://ml4trading.io/primer/from-information-coefficient-to-information-ratio/)
+- [留出表现衰减与失败模式诊断](https://ml4trading.io/primer/holdout-decay-and-failure-mode-diagnosis/)
+- [执行损耗与交易成本分析](https://ml4trading.io/primer/implementation-shortfall-and-transaction-cost-analysis/)
+- [适合具体交易工具的交易成本模型](https://ml4trading.io/primer/instrument-appropriate-transaction-cost-models/)
+- [损失函数、误差指标及其盲点](https://ml4trading.io/primer/loss-functions-error-metrics-and-what-they-hide/)
+- [因子研究中的多重检验与搜索代价](https://ml4trading.io/primer/multiple-testing-in-factor-research-the-search-tax-on-discovery/)
+- [将预测转化为持仓的组合构建](https://ml4trading.io/primer/portfolio-construction-as-the-translation-layer/)
+- [解读信息系数：稳定性、ICIR 与期限衰减](https://ml4trading.io/primer/reading-the-information-coefficient-stability-icir-and-horizon-decay/)
+- [策略家族的 White Reality Check 与 SPA bootstrap 推断](https://ml4trading.io/primer/whites-reality-check-and-spa-bootstrap-inference-for-strategy-families/)
+
+**高级**
+
+- [平方根市场冲击与参与率成本模型](https://ml4trading.io/primer/square-root-market-impact-and-participation-based-cost-models/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

@@ -294,12 +294,13 @@ class TestGetRebalanceStep:
         assert get_rebalance_step("us_firm_characteristics", "fwd_ret_1m") == 1
 
     def test_nasdaq100_trades_each_label_on_its_own_horizon(self):
-        """每个标签都声明与其 horizon 相同的 cadence，因此一个 slot 就对应一次持有期。
+        """Each label declares a cadence equal to its horizon, so one slot is one holding.
 
-        这些 step 按 `ceil(horizon / cadence)` 计算，且都为 1；因为 cadence 现在逐标签变化，
-        而不是统一使用十五分钟默认值。变化的不是算术，而是 slot 的含义：
-        `resolve_rebalance_timestamps` 根据声明的 cadence 构建 schedule，不再原样返回面板；
-        该面板包含每一分钟的数据（ml4t/agent-workspace#187）。
+        These steps read as `ceil(horizon / cadence)` and are all 1 because the cadence now
+        varies per label rather than being a single fifteen-minute default. What changed is
+        not the arithmetic but what a slot is: `resolve_rebalance_timestamps` builds the
+        schedule from the declared cadence instead of returning the panel unchanged, and
+        this panel carries every minute.
         """
         from case_studies.utils.backtest_loaders import get_backtest_config, get_rebalance_step
 

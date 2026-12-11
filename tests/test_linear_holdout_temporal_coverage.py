@@ -80,9 +80,11 @@ def test_an_artifact_that_stops_before_the_holdout_window_is_refused() -> None:
 
 
 def test_the_refusal_does_not_tell_a_reader_to_regenerate_stage_04() -> None:
-    """旧错误消息建议先在第 04 阶段生成留出折，再锁定配置。
+    """The old message said to generate the holdout fold in stage 04 before locking.
 
-    ml4t/agent-workspace#994 已指出此建议本身就是错误操作：它会改变选择时依据的摘要，却只得到一项本检查不会读取的声明。若拒绝消息给出的补救建议反而会引入缺陷，比单纯拒绝更糟。
+    That is the one action that is wrong here: it moves a digest the
+    selection was made under, and buys a declaration this check does not read. A refusal whose
+    suggested remedy is a defect is worse than a bare refusal.
     """
     short = TIMESTAMPS.filter(TIMESTAMPS.lt(datetime(2023, 12, 1)))
     with pytest.raises(ValueError) as raised:

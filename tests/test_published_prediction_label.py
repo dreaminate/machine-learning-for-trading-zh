@@ -1,10 +1,19 @@
-"""已发布的预测数据帧必须注明其生成时使用的标签。
+"""A published prediction frame states which label it was produced under.
 
-验证期长度依据标签自身的结果期限确定，因为最后一个验证折会提前结束，使决策标签在留出期开始前已可观测。因此，同一案例研究中的两个标签会声明不同的交易时段数：在 `crypto_perps_funding` 中，`fwd_ret_8h` 声明 2,189 个验证时段，而 `fwd_ret_24h` 声明 2,187 个。若将一个标签的制品与另一个标签的声明进行校验，就会报告一个数值较小、看似合理、但完全虚假的缺口。
+The declared validation axis is sized by the label's own outcome horizon, because the last
+validation fold ends early enough that a decision's label is observable before the holdout
+opens. Two labels on one case study therefore declare different session counts - measured on
+`crypto_perps_funding`, `fwd_ret_8h` declares 2,189 validation sessions and `fwd_ret_24h`
+2,187 - so checking one label's artifact against another's declaration reports a small,
+plausible, entirely spurious gap.
 
-该错误有一个方向上不可见：声明较短期限会使观测数据帧成为声明范围的严格子集，而覆盖率门控无法将其与真实数据缺口区分。自发现该问题后，`case_studies/utils/coverage.py` 会拒绝 `label` 列与待校验标签不一致的数据帧；若该列缺失，则跳过交叉检查——而当时所有数据帧都缺少该列。本组测试固定验证现在会写入该列，且不会影响任何已登记数据。
+The mistake is invisible in one direction: a shorter declared horizon makes the observed frame
+a strict subset of the declaration, which no condition in the coverage gate can tell from a
+real gap. `case_studies/utils/coverage.py` has refused a frame whose own `label` column
+disagrees with the label it was asked to check against since that was found, and skipped the
+cross-check where the column is absent - which was everywhere. These tests pin that the column
+is now written, and that writing it costs nothing already registered.
 
-ml4t/agent-workspace#887。
 """
 
 from __future__ import annotations
@@ -114,7 +123,7 @@ def test_a_frame_whose_label_disagrees_with_the_publication_is_refused(tmp_path:
 
 
 # ---------------------------------------------------------------------------
-# ……并且不会使任何现有记录失效，因此 #887 暂缓处理。
+# ...and it strands nothing, which is why the label column was deferred
 # ---------------------------------------------------------------------------
 
 

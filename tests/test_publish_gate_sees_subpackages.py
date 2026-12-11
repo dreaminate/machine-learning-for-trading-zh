@@ -93,9 +93,11 @@ def _gate_checked_subpackages() -> set[str]:
 def _documented_docker_gate() -> str:
     """The script `docs/installation.md` tells a Docker reader to run to verify."""
     section = re.search(
-        r"^## Verify Your Installation\s*$(.*?)^## ", INSTALL_DOC.read_text(), re.M | re.S
+        r'^<a id="verify-your-installation"></a>\s*^## [^\n]+\n(.*?)^## ',
+        INSTALL_DOC.read_text(),
+        re.M | re.S,
     )
-    assert section, "docs/installation.md no longer has a 'Verify Your Installation' section"
+    assert section, "docs/installation.md 缺少 verify-your-installation 对应的验证安装章节"
 
     commands = re.findall(
         r"docker compose run [^\n]*?\bml4t\b[^\n]*?\bpython\s+(\S+\.py)", section.group(1)

@@ -10,6 +10,7 @@ CI fixture 的 registry 曾从生产环境整份复制，旁边的产物却经�
 from __future__ import annotations
 
 import hashlib
+import shutil
 import sqlite3
 from collections.abc import Iterable
 from pathlib import Path
@@ -66,14 +67,19 @@ def shipped_artifact_shas(case_dir: Path) -> dict[str, str]:
 
 
 def pinned_input_shas(spec_json: str | dict | None) -> dict[str, str]:
-    """返回训练运行 spec 固定的 ``{artifact name: sha256}``，使用无前缀的十六进制摘要。
+    """The ``{artifact name: sha256}`` a training run's spec pins, hex and unprefixed.
 
-    此处委托 ``case_studies.utils.registry.registration._input_artifact_shas`` 处理，而不重复实现。过去曾重复实现，后来 guard 支持
-    ``deep_learning`` 和 ``latent_factors`` 两种形状时，两处也必须一起扩展（ml4t/agent-workspace#1137）；需要随着主体同步修改的镜像，
-    迟早会发生偏离。本模块不能从 ``conftest`` 或 pytest 导入——``generate_intermediates.py`` 会独立运行——而 ``registration`` 两者都不依赖，
-    因此只在函数内部导入，以免从不执行 prune 的调用方承担模块导入开销。
+    Delegates to ``case_studies.utils.registry.registration._input_artifact_shas`` rather
+    than restating it. It used to restate it, and the two then had to be widened together
+    when the guard learned the ``deep_learning`` and ``latent_factors`` shapes;
+    a mirror that has to be edited in step with its subject is
+    a mirror that will eventually not be. What this module must not do is import from
+    ``conftest`` or pytest - ``generate_intermediates.py`` runs it standalone - and
+    ``registration`` is neither, so the import is inside the function only to keep module
+    import cheap for a caller that never prunes.
 
-    ``files`` 形状所需的前缀剥离现在也在那里完成，因此此处返回值自然就是 vintage guard 的比较对象，而不是仅靠两处约定一致。
+    The prefix stripping the ``files`` shape needs now happens there, so this is exactly
+    what the vintage guard compares against, by construction rather than by agreement.
     """
     from case_studies.utils.registry.registration import _input_artifact_shas
 
@@ -164,13 +170,19 @@ def delete_training_runs(db: sqlite3.Connection, training_hashes: set[str]) -> d
 
 
 def prune_stale_training_runs(case_dir: Path) -> dict:
-    """删除基于本 fixture 已不再包含的产物进行拟合的训练运行。
+    """Drop this fixture's training runs that were fitted on artifacts it no longer has.
 
-    fixture 生成器会在首个注册阶段开始前调用此函数。此时阶段 01-05 已重写 ``features/`` 和 ``labels/``，因此，固定到旧版本的行描述的是
-    fixture 已不再包含的样本总体；``register_training_run`` 中的 vintage guard 会拒绝将即将启动的运行加入该总体（ml4t/agent-workspace#1082）。
-    不应通过声明 artifact supersession 来绕过：这会表示 fixture 的精简文件在同一延续中的总体里有意替代生产文件，但两者从未属于同一总体。
+    Called by the fixture generator immediately before its first registering stage. By
+    then stages 01-05 have rewritten ``features/`` and ``labels/``, so a row pinning an
+    older vintage is describing a population the fixture no longer holds - and the
+    vintage guard in ``register_training_run`` refuses to let the run about to start
+    join it. Declaring an artifact supersession is the wrong
+    override: it would record that the fixture's reduced file deliberately replaces the
+    production one inside one continuing population, and the two were never in the same
+    population.
 
-    返回每张表删除的行数摘要和一个固定文件示例；若案例研究尚无 registry，则返回 ``{}``。
+    Returns a summary with the rows dropped per table and one example of what was
+    pinned, or ``{}`` when the case study has no registry yet.
     """
     db_path = case_dir / "run_log" / "registry.db"
     if not db_path.is_file():
@@ -178,20 +190,74 @@ def prune_stale_training_runs(case_dir: Path) -> dict:
     db = sqlite3.connect(str(db_path))
     try:
         stale = stale_training_runs(db, case_dir)
-        if not stale:
-            return {"training_runs_pruned": 0}
-        deleted = delete_training_runs(db, set(stale))
+        deleted = delete_training_runs(db, set(stale)) if stale else {}
     finally:
         db.close()
+    removed = remove_unaddressed_run_dirs(case_dir)
+    if not stale:
+        return {"training_runs_pruned": 0, "run_dirs_removed": removed}
     example_hash = sorted(stale)[0]
     return {
         "training_runs_pruned": len(stale),
         "deleted": deleted,
+        "run_dirs_removed": removed,
         "example": {"training_hash": example_hash, "absent_pins": stale[example_hash]},
     }
 
 
-#: 预测集关联的表。先列父表，确保重新插入时不会先写入子表，再写入其外键所引用的行。
+#: Each ``run_log`` subdirectory whose entries are named by a registry hash, with the
+#: table and column that address them.
+_RUN_DIRS: tuple[tuple[str, str, str], ...] = (
+    ("training", "training_runs", "training_hash"),
+    ("predictions", "prediction_sets", "prediction_hash"),
+    ("backtest", "backtest_runs", "backtest_hash"),
+)
+
+
+def unaddressed_run_dirs(case_dir: Path) -> dict[str, list[str]]:
+    """The ``run_log`` artifact directories no registry row names, per subdirectory.
+
+    A pruned row leaves its directory behind, and ``register_training_run`` refuses to
+    register a spec whose hash already has a ``spec.json`` on disk with other contents,
+    so the next generation stops at its first registering stage on an artifact nothing
+    can reach. Returns ``{}`` when the case study has no registry.
+    """
+    db_path = case_dir / "run_log" / "registry.db"
+    if not db_path.is_file():
+        return {}
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        tables = _existing_tables(db)
+        unaddressed: dict[str, list[str]] = {}
+        for subdir, table, column in _RUN_DIRS:
+            root = case_dir / "run_log" / subdir
+            if not root.is_dir():
+                continue
+            named = (
+                {str(row[0]) for row in db.execute(f"SELECT {column} FROM {table}")}
+                if table in tables
+                else set()
+            )
+            orphans = sorted(e.name for e in root.iterdir() if e.is_dir() and e.name not in named)
+            if orphans:
+                unaddressed[subdir] = orphans
+        return unaddressed
+    finally:
+        db.close()
+
+
+def remove_unaddressed_run_dirs(case_dir: Path) -> dict[str, int]:
+    """Delete the directories :func:`unaddressed_run_dirs` finds; the count per subdir."""
+    removed: dict[str, int] = {}
+    for subdir, names in unaddressed_run_dirs(case_dir).items():
+        for name in names:
+            shutil.rmtree(case_dir / "run_log" / subdir / name)
+        removed[subdir] = len(names)
+    return removed
+
+
+#: The tables a prediction set carries with it. Ordered parent first so a re-insert
+#: never writes a child before the row its foreign key names.
 _PREDICTION_TABLES: tuple[tuple[str, str], ...] = (
     ("training_runs", "training_hash"),
     ("prediction_sets", "prediction_hash"),
@@ -206,13 +272,15 @@ def _table_columns(db: sqlite3.Connection, table: str) -> list[str]:
 
 
 def capture_backed_prediction_rows(db_path: Path, case_dir: Path) -> dict:
-    """返回描述本 fixture 实际包含的预测产物的 registry 行。
+    """The registry rows describing prediction artifacts this fixture actually ships.
 
-    重新抽样会根据生产数据重写 registry，却保留 ``run_log/predictions/`` 不变；因此，每次生成写入的产物都会失去对应的 registry 行：
-    etfs 中有 6 个目录、fx_pairs 中有 10 个目录、sp500_equity_option_analytics 中有 39 个目录，此后都无法再通过名称访问
-    （ml4t/agent-workspace#1081）。在重写前捕获这些行、重写后再放回，就能使 fixture 自身产物仍可访问。
+    A re-sample rewrites the registry from production and leaves ``run_log/predictions/``
+    alone, so every artifact a generation wrote loses the row that named it: 6 directories
+    on etfs, 10 on fx_pairs, 39 on sp500_equity_option_analytics, all addressable by
+    nothing afterwards. Captured before the rewrite and put
+    back after, these rows keep the fixture's own artifacts reachable.
 
-    返回 ``{table: (columns, rows)}``；若尚无 registry，则返回空结果。
+    Returns ``{table: (columns, rows)}``, empty when there is no registry yet.
     """
     if not db_path.is_file():
         return {}
@@ -329,14 +397,18 @@ def choose_reference_panel(by_signature: dict, hash_of=lambda entry: entry[0]) -
 
 
 def prediction_panels(case_dir: Path) -> dict:
-    """按 ``(split, label)`` 返回本 fixture 为该组提供的不同截面。
+    """Per ``(split, label)``, the distinct cross-sections this fixture ships for it.
 
-    ``us_equities_panel`` 的 ``(validation, fwd_ret_1d)`` 组包含两个截面：4 个 ``gbm`` 产物覆盖 8 个 symbol，目标值存为 ``Float32``；
-    3 个 ``linear`` 产物覆盖 56 个 symbol，目标值存为 ``Float64``。二者共有 16,744 个键中的 5,212 个，在这些键上的实际目标值差异为
-    2.6e-08，是 ``14_latent_factors/09_case_study_insights::paired_daily_ic`` 拒绝一对结果所用 1e-10 阈值的 260 倍
-    （ml4t/agent-workspace#288）。笔记本选择哪个截面由 registry 指标决定，因此此函数返回各截面及其差异，而不是直接给出结论。
+    ``us_equities_panel`` ``(validation, fwd_ret_1d)`` ships two: four ``gbm`` artifacts
+    over 8 symbols storing the target as ``Float32``, and three ``linear`` ones over 56
+    storing it as ``Float64``. They share 5,212 of 16,744 keys and disagree on the
+    realized target by 2.6e-08 there, which is 260x the 1e-10 that
+    ``14_latent_factors/09_case_study_insights::paired_daily_ic`` rejects a pair at.
+    Which one a notebook lands on is decided by registry
+    metrics, so this returns the panels and what separates them rather than a verdict.
 
-    返回 ``{(split, label): {"panels": [...], "cross_panel_target_gap": float|None}}``；每个 panel 包含哈希、实体数量、目标数据类型和数据框。
+    Returns ``{(split, label): {"panels": [...], "cross_panel_target_gap": float|None}}``
+    where each panel carries its hashes, entity count, target dtype and a frame.
     """
     import polars as pl
 
@@ -452,16 +524,20 @@ def within_panel_target_gap(panel: dict) -> float:
 
 
 def unbacktested_populations(case_dir: Path) -> list[dict]:
-    """返回此 fixture 中成员没有信号回测的样本总体。
+    """Populations in this fixture whose members carry no signal backtest.
 
-    样本总体决定 `14_backtest` 的排名范围：存在总体时，笔记本读取
-    `explorer.best(stage="signal", prediction_hashes=members)`；没有总体时，则不作范围限定。因此，若 fixture 发布了总体，
-    却没有其成员对应的回测，这次读取就不会得到结果；在公开 #849 修复前，空数据框第一次被用于计算时会发生除零错误。
-    问题由此产生：阶段 08 重新生成时，为 30 组新预测创建了两个总体，但 fixture 中所有回测仍引用两周前的预测，
-    下一次 CI 运行便发生除零错误（ml4t/agent-workspace#1086）。
+    A population scopes what `14_backtest` ranks: with one in force the notebook reads
+    `explorer.best(stage="signal", prediction_hashes=members)`, and with none it reads
+    unscoped. So a fixture that publishes a population and no backtests for its members
+    gives that read nothing, and before public #849 the first thing to touch the empty
+    frame was a division. That is how it arrived: a stage-08 regeneration created two
+    populations over 30 fresh prediction sets while every backtest in the fixture
+    referenced predictions from two weeks earlier, and the next CI run divided by zero.
 
-    生成流程无法避免这种状态——模型阶段声明样本总体，而回测阶段从 14 开始，`--through-stage 8` 不会运行这些阶段。
-    因此，生成流程应说明 fixture 处于这种状态，而不是让下一次 CI 运行时才发现。
+    Generation cannot avoid it - the model stages declare a population and the backtest
+    stages are numbers 14 and up, which `--through-stage 8` never reaches - so what a
+    generation owes is to say it left the fixture in that state rather than to let the
+    next CI run discover it.
     """
     db_path = case_dir / "run_log" / "registry.db"
     if not db_path.is_file():

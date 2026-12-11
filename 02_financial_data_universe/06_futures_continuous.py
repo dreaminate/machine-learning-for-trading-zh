@@ -14,8 +14,6 @@
 # ---
 
 # %% [markdown]
-# <a id="constructing-continuous-futures-contracts"></a>
-#
 # # 构造期货连续合约
 #
 # **Docker 镜像**：`ml4t`
@@ -33,9 +31,7 @@
 # **书中对应内容**：§2.2，“The asset-class market data landscape”中的期货部分。本节的方法比较为其中的工程决策
 # 提供依据：同时保存原始合约历史和一种或多种连续合约变体。
 #
-# **前置条件**：`data` 包已加入 `PYTHONPATH`；ES 单合约 Parquet 数据位于
-# `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet`，合约定义文件位于
-# `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`。
+# **前置条件**：`data` 包在 `PYTHONPATH` 中，单独 ES 合约位于 `ML4T_DATA_PATH/futures/market/individual/ES/data.parquet`，合约定义位于 `ML4T_DATA_PATH/futures/market/contract_definitions.parquet`。两者都由 `data/futures/market/databento_individual.py` 下载，定义使用 `--definitions`。
 
 # %%
 """构造期货连续合约。"""
@@ -125,7 +121,7 @@ contract_stats = (
         pl.col("volume").sum().alias("total_volume"),
         pl.len().alias("trading_days"),
     )
-    .sort("first_trade")
+    .sort("first_trade", "instrument_id")
 )
 
 print(f"Contracts: {len(contract_stats)} (sorted by first trade)")
@@ -192,13 +188,8 @@ def naive_year(year_code: str) -> int:
 defn_path = ML4T_DATA_PATH / "futures" / "market" / "contract_definitions.parquet"
 contract_defs = pl.read_parquet(defn_path).filter(pl.col("product") == "ES")
 contract_df = (
-    pl.DataFrame(
-        [
-            {**parse_contract_symbol(r["symbol"]), "symbol": r["symbol"]}
-            for r in contract_defs.iter_rows(named=True)
-        ]
-    )
-    .join(contract_defs.select("symbol", "expiration"), on="symbol")
+    pl.DataFrame([parse_contract_symbol(s) for s in contract_defs["symbol"]])
+    .hstack(contract_defs.select("symbol", "expiration"))
     .with_columns(
         pl.col("expiration").dt.year().alias("year"),
         pl.col("year_code").map_elements(naive_year, return_dtype=pl.Int64).alias("naive_year"),
@@ -208,7 +199,9 @@ contract_df = (
 
 _year_code_widths = sorted({len(c) for c in contract_df["year_code"]})
 _wrong = contract_df.filter(pl.col("naive_year") != pl.col("year"))
+_reused = contract_df.group_by("symbol").len().filter(pl.col("len") > 1).height
 print(f"ES contract definitions: {contract_df.height} contracts")
+print(f"Symbols that name two different contracts in this file: {_reused}")
 print(f"Year codes in this file are {_year_code_widths} digit(s) wide")
 print(
     f"Contracts the two-digit-year assumption dates to the wrong decade: "
@@ -221,9 +214,7 @@ contract_df.select("symbol", "month_code", "month", "naive_year", "year", "expir
 # 对文件中的每份合约而言，这个假设都不正确。打印出的表格展示了这种错误为何容易被忽略：`naive_year` 和
 # `expiration` 位于同一行，却彼此矛盾；而数据框表面上并没有缺失或为空。
 #
-# 解决方法不是编写更聪明的解析器。一位数年份代码并不包含年代信息，因此仅凭代码无法通过任何规则还原年代。
-# `expiration` 列才是权威来源，上方的 `year` 也正是从该列读取。如果没有合约定义文件，就可以从价格历史中恢复
-# 到期日期，获得相同信息。
+# 单位年份代码没有十年位，仅凭代码无法消除歧义。到期日期跨度超过十年的文件会让两个不同合约使用同一代码。这里以 `expiration` 为准，并从中读取 `year`；合约由代码与到期日期共同标识。没有定义文件时，下一节从价格历史恢复相同信息。
 
 # %% [markdown]
 # <a id="recovering-expiration-from-the-price-history"></a>
@@ -302,7 +293,7 @@ def identify_front_month(
     individual_df: pl.DataFrame, min_outright_price: float = MIN_OUTRIGHT_PRICE
 ) -> pl.DataFrame:
     """每天按成交量选取近月合约，并且不再返回已经退出近月序列的合约。"""
-# 日历价差按月份间价格差交易，而非按指数点位交易，因此可以用价格下限将其与单边合约区分开。
+    # 日历价差按月份间价格差交易，而非按指数点位交易，因此可以用价格下限将其与单边合约区分开。
     outrights = individual_df.filter(pl.col("close") >= min_outright_price)
 
     daily_volume = (

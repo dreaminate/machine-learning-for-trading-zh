@@ -130,6 +130,36 @@ uv run pytest tests/test_chapter_notebooks.py -v -k "13_dl_time_series"
 >
 > `12_case_study_insights` 会读取各案例的 `case_studies/<cs>/run_log/registry.db`，并要求该案例中各架构对应的训练 notebook（`dl_lstm.py`、`dl_nlinear.py`、`dl_tsmixer.py`、`dl_tcn.py`、`dl_patchtst.py`）已将运行结果写入其中。没有合格运行结果的案例会显示为空行，而不会被视为失败。
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [ACF 与 PACF 的解读](https://ml4trading.io/primer/acf-and-pacf-interpretation/)
+- [平稳性与单位根](https://ml4trading.io/primer/stationarity-and-unit-roots/)
+- [信息系数](https://ml4trading.io/primer/the-information-coefficient/)
+- [神经网络训练](https://ml4trading.io/primer/training-neural-networks/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+**进阶**
+
+- [时间依赖下的贝叶斯超参数优化](https://ml4trading.io/primer/bayesian-hyperparameter-optimization-under-temporal-dependence/)
+- [傅里叶变换基础](https://ml4trading.io/primer/fourier-transform-foundations/)
+- [损失函数、误差指标及其盲点](https://ml4trading.io/primer/loss-functions-error-metrics-and-what-they-hide/)
+- [从 Kalman 直觉到 Mamba 的状态空间模型](https://ml4trading.io/primer/state-space-models-from-kalman-intuition-to-mamba/)
+- [深度时间序列模型的不确定性估计与校准](https://ml4trading.io/primer/uncertainty-estimation-and-calibration-for-deep-time-series-models/)
+
+**高级**
+
+- [金融 conformal 预测的覆盖率、可交换性与漂移](https://ml4trading.io/primer/conformal-prediction-in-finance-coverage-exchangeability-and-drift/)
+- [将不确定性作为特征](https://ml4trading.io/primer/uncertainty-as-a-feature/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

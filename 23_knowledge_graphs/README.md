@@ -130,6 +130,23 @@ MPLBACKEND=Agg PLOTLY_RENDERER=json uv run python 23_knowledge_graphs/<notebook>
 - `edgartools`：SEC EDGAR 申报文件摄取
 - `sentence-transformers`：RAG 比较中的嵌入基线
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**进阶**
+
+- [作为结构性风险信号的图中心性](https://ml4trading.io/primer/graph-centrality-as-a-structural-risk-signal/)
+
+**高级**
+
+- [统计金融网络与过滤相关图](https://ml4trading.io/primer/statistical-financial-networks-and-filtered-correlation-graphs/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

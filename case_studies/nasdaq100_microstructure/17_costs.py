@@ -101,15 +101,12 @@ EXECUTION_TIER = "canonical"
 WORKSPACE: str = ""
 
 # %%
-# 缩减运行属于预览运行。规范层级会拒绝它，以免缩减结果进入书中数据所用的注册表，也避免两类结果在同一注册表中相互排名：
-# `resolve_best_backtest_runs` 会对某一阶段的所有回测取 Sharpe 最高值，在少数标的上取得的 Sharpe 会排在全股票池结果之前。
-# `us_equities_panel` 第 16—19 章已用同样方式拒绝此参数；`canonically_refused_parameters` 会从源码读取拒绝规则，
-# 因此规范测试夹具会移除此参数，而不是把会在首个单元报错的值传给笔记本（ml4t/agent-workspace#911）。
+# 缩小运行仅用于预览，规范层拒绝它，防止少量标的上的高 Sharpe 在 `resolve_best_backtest_runs` 中挤掉全量面板结果。`us_equities_panel` 的 16—19 使用相同规则，`canonically_refused_parameters` 从源码提取拒绝项，使规范夹具不传入会立即报错的参数。
 if EXECUTION_TIER == "canonical" and MAX_SYMBOLS:
     raise ValueError(
         "MAX_SYMBOLS narrows the universe this run trades, which makes it a different "
         "portfolio from the declared one and gives it its own backtest identity "
-        "(ml4t/agent-workspace#911). A canonical run trades the declared universe: set "
+        ". A canonical run trades the declared universe: set "
         "MAX_SYMBOLS=0, or run under EXECUTION_TIER='preview' with a WORKSPACE."
     )
 
@@ -265,8 +262,8 @@ for row in top_combos.iter_rows(named=True):
         initial_cash=bt_config.initial_cash,
     )
     alloc = strategy_view(spec).get("allocation", {}).get("method", "equal_weight")
-        # 打印阶段是因为变化的正是阶段：`risk_overlay` 配置与其 `allocation` 父配置共享同一个预测哈希，
-        # 因此此行没有其他信息可以区分叠加风险规则的运行与其所基于的无覆盖运行。
+    # 打印阶段是因为变化的正是阶段：`risk_overlay` 配置与其 `allocation` 父配置共享同一个预测哈希，
+    # 因此此行没有其他信息可以区分叠加风险规则的运行与其所基于的无覆盖运行。
     print(
         f"  Sharpe={row['sharpe']:.3f}  stage={row['pool_stage']}  alloc={alloc}  "
         f"bt_hash={row['backtest_hash'][:8]}"
@@ -637,8 +634,8 @@ print(f"{_matched.height} (prediction, arm) pairs registered on both universes")
 print(screen_compare)
 
 # %%
-    # 本节要说明的是两个股票池之间的差异，因此只得到一个股票池的结果并非较弱版本；即使只查到一行，也不能跳过派生对比。
-    # 若表中只有一行，文字却描述两侧，正是此处拒绝逻辑要阻止的问题；此前的查询就处于这种状态。
+# 本节要说明的是两个股票池之间的差异，因此只得到一个股票池的结果并非较弱版本；即使只查到一行，也不能跳过派生对比。
+# 若表中只有一行，文字却描述两侧，正是此处拒绝逻辑要阻止的问题；此前的查询就处于这种状态。
 _universes = set(screen_compare["universe"].to_list())
 if _universes != {"full", "cost_feasible"}:
     msg = (
@@ -655,8 +652,8 @@ if _universes != {"full", "cost_feasible"}:
 full_row = screen_compare.filter(pl.col("universe") == "full")
 screened_row = screen_compare.filter(pl.col("universe") == "cost_feasible")
 d_sharpe = screened_row["avg_sharpe"][0] - full_row["avg_sharpe"][0]
-    # 使用筛选侧除以全股票池侧，因此比率直接表示方向：大于 1 说明筛选侧交易更多。
-    # 之前使用全股票池侧除以筛选侧的比率，无论交易次数朝哪个方向变化，读起来都会像是减少。
+# 使用筛选侧除以全股票池侧，因此比率直接表示方向：大于 1 说明筛选侧交易更多。
+# 之前使用全股票池侧除以筛选侧的比率，无论交易次数朝哪个方向变化，读起来都会像是减少。
 trade_ratio = screened_row["avg_trades"][0] / max(full_row["avg_trades"][0], 1)
 print(
     f"Screen moves avg Sharpe by {d_sharpe:+.2f} "
@@ -745,11 +742,11 @@ else:
 if best_pred_hash is not None:
     predictions_raw = normalize_prediction_columns(read_predictions(CASE_STUDY_ID, best_pred_hash))
 
-# 为默认调仓频率将分钟级预测降频到 15 分钟
+    # 为默认调仓频率将分钟级预测降频到 15 分钟
     predictions_15m = predictions_raw.filter(
         (pl.col("timestamp").dt.minute() % 15 == 0) & (pl.col("timestamp").dt.second() == 0)
     )
-# 保留分钟级数据，以便通过 asof join 对齐到更低频率
+    # 保留分钟级数据，以便通过 asof join 对齐到更低频率
     predictions_minute = predictions_raw
     print(f"  Predictions: {len(predictions_raw):,} (minute), {len(predictions_15m):,} (15m)")
 else:
@@ -817,15 +814,9 @@ def align_predictions_to_bars(
     max_age_sessions: int = MAX_PREDICTION_AGE_SESSIONS,
     label: str = "",
 ) -> pl.DataFrame:
-    """将分钟级预测对齐到较低频 bar，并拒绝超过年龄上限的匹配。
+    """将分钟预测对齐到更粗的 bar，拒绝超过允许年龄的匹配。
 
-    交易时段由预测面板自身的日期确定，因此上限按交易日而非日历时间计数：周五的预测匹配到周一的 bar，年龄为一个交易时段，
-    而非三天。
-
-    返回对齐后的框架；若年龄上限移除了记录，还会返回必须与这些记录一起传入 `backtest_hash` 的声明。
-    若没有第二个返回值，注册表就无法识别这项修正：对齐框架上的筛选不会改变 `prediction_hash` 或策略规格，
-    因此有上限和无上限的运行哈希相同，后一次运行会复用前一次结果——与 ml4t/agent-workspace#911 是同类问题。
-    """
+    按预测面板自身的交易日计龄，周五预测匹配到周一只算一个时段。返回对齐结果，以及删行后必须进入 `backtest_hash` 的声明。只过滤结果而不改变身份，会使有年龄上限和无上限的运行哈希相同，继而复用错误结果，这与原来的 MAX_SYMBOLS 问题一致。"""
     bar_df = pl.DataFrame({"timestamp": bar_timestamps}).unique().sort("timestamp")
     sessions = preds.select(
         pl.col("timestamp").dt.date().unique().sort().alias("session")
@@ -914,9 +905,11 @@ def run_cadence_cost_backtest(
         initial_cash=bt_config.initial_cash,
         chapter="ch18",
         label=LABEL,
-        # `MAX_SYMBOLS` 缩小了 `cadence_prices`；在本次运行规格中声明之前，这项缩减并未纳入 `backtest_hash`：
-        # 同一预测集的缩减运行与完整运行哈希相同（ml4t/agent-workspace#911）。该声明基于正在构建本规格的价格面板，
-        # 也就是下方传给 `run_backtest` 的面板。完整运行不声明该参数，哈希方式与此前相同。
+        # `MAX_SYMBOLS` 缩小 `cadence_prices`，必须将实际交易范围写入规格，
+        # 才能让 `backtest_hash` 区分缩小运行和完整运行。
+        # 相同预测也可能交易不同范围，因此不能共用回测身份。
+        # 声明基于当前面板构造，与后面传给 `run_backtest` 的面板一致。
+        # 完整运行不添加声明，沿用此前身份。
         traded_universe=(traded_universe_declaration(cadence_prices) if MAX_SYMBOLS else None),
         # 与股票池使用相同的规格传递原因：它会改变本次运行所依据的数据，而 `prediction_hash` 无法体现这一点。
         prediction_age=prediction_age,
@@ -1002,7 +995,7 @@ for cadence in CADENCES if best_pred_hash else []:
     bar_ts = cadence_prices["timestamp"].unique().sort()
 
     if freq == "15m":
-    # 15 分钟频率本身就是预测网格，因此无需进行 asof 匹配，也没有预测年龄需要限制。
+        # 15 分钟频率本身就是预测网格，因此无需进行 asof 匹配，也没有预测年龄需要限制。
         aligned_preds, prediction_age = predictions_15m, None
     else:
         aligned_preds, prediction_age = align_predictions_to_bars(

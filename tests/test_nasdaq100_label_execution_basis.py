@@ -1,11 +1,17 @@
-"""标签预测的区间必须与策略持有区间一致，且两端都使用 VWAP。
+"""The interval the label predicts is the interval the strategy holds, and both are VWAP.
 
-ml4t/agent-workspace#187：此前标签在分钟网格上按 `mid_close[t+15] / mid_close[t+1]` 构造，而回测按 15 分钟时钟成交并持有 `[t+15, t+30]`。两个区间只有一个瞬间重合。这一问题数月未被发现，是因为二者时长都是 15 分钟，打印结果也无法区分它们；因此，本测试固定验证计算式，而非描述文字。
+The labels were built as `mid_close[t+15] / mid_close[t+1]` on the
+minute grid while the backtest filled on a fifteen-minute clock and held `[t+15, t+30]`. The two
+intervals shared a single instant. What hid it for months is that both were fifteen minutes long
+and nothing printed distinguished them, so this pins the arithmetic rather than the description.
 
-此处检查两项性质，其中第二项是旧代码未满足的：
+Two properties, and the second is the one the old code failed:
 
-* 两条腿都使用**实际成交**价格，即成交分钟的成交量加权价格，而非报价中间价；因为没有任何交易会以中间价成交。
-* 从入场成交到退出成交的跨度必须是**已声明的期限**，而非期限减去一根 bar。`HORIZONS[name] - BAR` 会使 `fwd_ret_15m` 实际覆盖 14 分钟；看到减法并四舍五入的人会误以为是 15 分钟。
+* the legs are **traded** prices - the volume-weighted price of the fill minute, not a quote
+  midpoint, because a midpoint is not a price anything transacted at; and
+* the span from entry fill to exit fill is the **declared horizon**, not the horizon minus a
+  bar. `HORIZONS[name] - BAR` is what produced a fourteen-minute `fwd_ret_15m`, and it read as
+  fifteen to anyone who saw the subtraction and rounded it.
 """
 
 from __future__ import annotations

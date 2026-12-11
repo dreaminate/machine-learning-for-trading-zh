@@ -69,11 +69,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 # 按顺序应用，靠前的较长规则优先。两个仓库根目录前缀映射为 ""，使路径变为仓库相对路径。
 # `third_edition/code` 是过时的旧布局，仍残留在部分 Papermill 元数据中。
-# 通用匹配 ``/home/<user>/`` 前缀，而非仅匹配一个用户名，使任何贡献者或 CI 运行器的路径
+# 匹配 Linux 的 ``/home/<user>/`` 和 macOS 的 ``/Users/<user>/``，使贡献者或 CI 运行器的路径
 # （如 /home/runner/...）都得到清理并受到 CI 检查。
 REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
-    (re.compile(r"/home/[^/]+/ml4t/third_edition/code/"), ""),
-    (re.compile(r"/home/[^/]+/ml4t/code/"), ""),
+    (re.compile(r"/(?:home|Users)/[^/]+/ml4t/third_edition/code/"), ""),
+    (re.compile(r"/(?:home|Users)/[^/]+/ml4t/code/"), ""),
     # 工作树也是仓库根目录。`~/ml4t/public` 是主检出目录，`~/ml4t/public-<lane>`
     # 是各工作线的工作树，因此两者都像上方两个仓库根目录一样映射为 ""，
     # 而不会落入通用的 `~/ml4t/` 规则；后者会去除用户名却保留工作线名称，
@@ -86,13 +86,13 @@ REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     #
     # 可选工作线后缀后的 `(?=/)` 用于排除假设存在的 `~/ml4t/publications/`；
     # 单独的 `public[^/]*` 会把它也匹配进去。
-    (re.compile(r"/home/[^/]+/ml4t/public(?:-[A-Za-z0-9._-]+)?/"), ""),
+    (re.compile(r"/(?:home|Users)/[^/]+/ml4t/public(?:-[A-Za-z0-9._-]+)?/"), ""),
     (re.compile(r"~/ml4t/public(?:-[A-Za-z0-9._-]+)?/"), ""),
     # Docker 容器内的仓库根目录：GPU Notebook（如在 ml4t-gpu 镜像中运行的第 12 章
     # 02_gbm_comparison）会把容器工作目录 /app 写入输出。
     (re.compile(r"/app/"), ""),
-    (re.compile(r"/home/[^/]+/ml4t/"), "~/ml4t/"),
-    (re.compile(r"/home/[^/]+/"), "~/"),
+    (re.compile(r"/(?:home|Users)/[^/]+/ml4t/"), "~/ml4t/"),
+    (re.compile(r"/(?:home|Users)/[^/]+/"), "~/"),
     # /tmp 下的临时根目录。在发现的四种形式中，两种属于泄漏，另两种不是，
     # 因此下方规则带有位置约束，并按名称排除两种例外，而非依赖规则顺序：
     #

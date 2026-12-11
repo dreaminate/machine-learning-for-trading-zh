@@ -240,17 +240,23 @@ def _cuda_lightgbm_probe() -> str | None:
 
 
 def gpu_skip_reason(overrides: dict) -> str | None:
-    """说明该笔记本为何无法在当前机器运行；若可运行则返回 None。
+    """Why this notebook cannot run on this machine, or None if it can.
 
-    `gpu:` 指定笔记本所需的能力，而不是简单表示它需要 GPU。当前有两种不同的能力，检查方式也不同：
+    `gpu:` names the capability the notebook needs, not the fact that it wants a card.
+    The two in use are different things and are checked differently:
 
-    - ``torch``：torch 可识别的 CUDA 设备，供调用 `.to("cuda")` 的模型使用。
-    - ``lightgbm_cuda``：使用 ``-DUSE_CUDA=1`` 构建的 LightGBM，供 ``device_type="cuda"`` 使用。此仓库锁定的 PyPI wheel 不支持该能力；
-      因此，在安装 NVIDIA 显卡且使用此仓库自身环境的机器上，torch 会报告 CUDA 可用，但 LightGBM 的 `fit()` 仍会抛出
-      "CUDA Tree Learner was not enabled in this build"。此前，对 LightGBM 笔记本只检查 torch 会导致 Ch19 的四本笔记本运行后失败，而不是跳过（ml4t/agent-workspace#862）。
+    - ``torch`` - a CUDA device torch can see, which is what a `.to("cuda")` model needs.
+    - ``lightgbm_cuda`` - a LightGBM built with ``-DUSE_CUDA=1``, which is what
+      ``device_type="cuda"`` needs. The PyPI wheel this repo's lockfile resolves is not
+      one, so on a machine with an NVIDIA card and this repo's own environment, torch
+      reports CUDA and LightGBM still raises "CUDA Tree Learner was not enabled in this
+      build" from `fit()`. Checking torch for a LightGBM notebook let those four Ch19
+      notebooks run and fail rather than skip.
 
-    ``gpu: true`` 会按 ``torch`` 处理，这与其原有含义一致。若笔记本需要两种能力，就将其写成列表：``19_risk_management/07_drift_detection``
-    使用 ``device_type="cuda"`` 拟合 LightGBM，并单独读取 ``torch.cuda.get_device_name``；只有当列表中的所有能力都可用时才运行。
+    ``gpu: true`` is read as ``torch``, which is what it has always meant. A notebook needing
+    both writes a list - ``19_risk_management/07_drift_detection`` fits a LightGBM at
+    ``device_type="cuda"`` and separately reads ``torch.cuda.get_device_name`` - and it runs
+    only where every capability it names is present.
     """
     declared = overrides.get("gpu")
     if not declared:

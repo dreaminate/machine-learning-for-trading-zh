@@ -2,6 +2,8 @@
 
 # Machine Learning for Trading，第 3 版
 
+[![上游安装检查](https://github.com/stefan-jansen/machine-learning-for-trading/actions/workflows/reader-install.yml/badge.svg?branch=main)](https://github.com/stefan-jansen/machine-learning-for-trading/actions/workflows/reader-install.yml) [![Discord](https://img.shields.io/badge/Discord-join%20the%20readers-5865F2?logo=discord&logoColor=white)](https://discord.gg/Jdh9EANngc)
+
 **从数据获取到实盘执行，构建、测试并部署由机器学习驱动的交易策略。**
 
 [Stefan Jansen](https://www.linkedin.com/in/applied-ai/) 所著 [*Machine Learning for Trading, 3rd Edition*](https://amzn.to/4eigy2F) 的配套代码：27 章和九个案例研究，围绕一条端到端工作流从头重建，展示如何将研究想法变成能在真实市场中运行并持续运行的策略。
@@ -10,7 +12,17 @@
   <a href="https://amzn.to/4eigy2F"><img src="assets/cover.png" width="45%" alt="Machine Learning for Trading，第 3 版"></a>
 </p>
 
+<p align="center">
+  <a href="https://amzn.to/4eigy2F">获取图书</a> ·
+  <a href="https://ml4trading.io?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_hero_home">ml4trading.io</a> ·
+  <a href="#courses-and-workshops">课程与免费直播</a> ·
+  <a href="https://ml4trading.io/primer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_hero_primer">112 篇背景导读</a> ·
+  <a href="https://discord.gg/Jdh9EANngc">Discord</a>
+</p>
+
 **在找第二版？** 完整、稳定的第二版保存在原作者仓库的 `second-edition` 分支：在原作者仓库中执行 `git checkout second-edition`，所有内容的位置都与该版书中的说明一致。
+
+**可按学习目标选择版本，也可以搭配使用。** 第二版逐章教授机器学习算法，有些从零实现。在 [`13_unsupervised_learning/03_clustering_algorithms/`](https://github.com/stefan-jansen/machine-learning-for-trading/tree/second-edition/13_unsupervised_learning/03_clustering_algorithms) 中，`06_gaussian_mixture_models.ipynb` 先演示 EM 算法再拟合混合模型，`02_kmeans_implementation.ipynb` 手工实现 k-means。第三版围绕将模型变为可持续运行策略的流程，配置方法并解释配置原因。线性模型、树、梯度提升、聚类、降维和基础网络等两版共有内容，可在第二版学习算法；第三版新增的方法见本版。[背景导读](https://ml4trading.io/primer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_reading_path) 按概念补充相关统计知识。
 
 <a id="contents"></a>
 
@@ -23,6 +35,7 @@
 - [快速开始](#quick-start)：安装、下载数据、运行第一个 Notebook
 - [配套资源](#companion-resources)：概念入门文章、agent skills 和六个程序库
 - [仓库布局](#repository-layout)
+- [读者社区](#community)，Discord 交流
 
 ---
 
@@ -84,10 +97,12 @@
 | 时间 | 课程 | 学习收获 |
 |------|----------|---------------------|
 | 自定进度 | [Foundations](https://maven.com/stefan-jansen/ml4t-foundations?utm_source=github&utm_medium=readme&utm_campaign=foundations_self_paced&utm_content=readme_offering_ml4t_foundations) | 亲自搭建完整的 ML for Trading 流水线，并形成证据，说明它能证明什么、不能证明什么。 |
-| 2026 年 12 月 3 日至 2027 年 2 月 18 日 · 2027 年 2 月 11 日至 4 月 29 日 | [Research to Production](https://maven.com/stefan-jansen/research-to-production?utm_source=github&utm_medium=readme&utm_campaign=r2p&utm_content=readme_offering_research_to_production) | 将一个研究想法从问题推进为已核算成本、可监控的策略，并保留让结果可以核查的证据记录。 |
-| 2026 年 12 月 12 日 · 2027 年 1 月 23 日 | [ML for Trading in the Age of AI Agents](https://maven.com/stefan-jansen/ml4t-ai-agents?utm_source=github&utm_medium=readme&utm_campaign=trading_workshop&utm_content=readme_offering_ml4t_ai_agents) | 完整实践一项 ETF 策略，从构想到贴近现实的交易仿真。 |
+| 2026 年 12 月 12 日 | [ML for Trading in the Age of AI Agents](https://maven.com/stefan-jansen/ml4t-ai-agents?promoCode=ML4T-WS-50&utm_source=github&utm_medium=readme&utm_campaign=trading_workshop_20261212&utm_content=readme_offering_ml4t_ai_agents) | 完整实践一项 ETF 策略，从构想到贴近现实的交易仿真。 |
+| 2027 年 2 月 11 日至 4 月 29 日 | [Research to Production](https://maven.com/stefan-jansen/research-to-production?utm_source=github&utm_medium=readme&utm_campaign=r2p_20270211&utm_content=readme_offering_research_to_production) | 将一个研究想法从问题推进为已核算成本、可监控的策略，并保留让结果可以核查的证据记录。 |
 
 **免费直播课程**，录像将发送给所有报名者：[《机器学习与交易》第 3 版：从数据到 AI 智能体](https://maven.com/p/71e502?utm_source=github&utm_medium=readme&utm_campaign=lesson_71e502&utm_content=readme_lesson_71e502)（12 月 23 日周三，11:00 ET / 16:00 UTC） · [用 AI 智能体构建机器学习交易策略](https://maven.com/p/f4e7f5?utm_source=github&utm_medium=readme&utm_campaign=lesson_f4e7f5&utm_content=readme_lesson_f4e7f5)（1 月 21 日周四，11:00 ET / 16:00 UTC）
+
+**近期课程录像**，注册后免费获取：[机器学习交易研究的开源工具](https://maven.com/p/bb56cd?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261125&utm_content=readme_recording_bb56cd)（11 月 25 日） · [用 AI 智能体构建机器学习交易研究工作流](https://maven.com/p/b7d06f?utm_source=github&utm_medium=readme&utm_campaign=trading_ll_20261118&utm_content=readme_recording_b7d06f)（11 月 18 日）
 
 <a id="agentic-systems"></a>
 
@@ -99,7 +114,9 @@
 |------|----------|---------------------|
 | 2027 年 2 月 6 日 | [Agent Engineering: Build, Evaluate, and Deploy AI Agents](https://maven.com/stefan-jansen/agent-engineering?utm_source=github&utm_medium=readme&utm_campaign=agent_workshop_20270206&utm_content=readme_offering_agent_engineering) | 从智能体基础知识出发，构建可运行的多智能体系统，并通过评估框架判断系统是否有效。 |
 
-**免费直播课程**，录像将发送给所有报名者：[如何评估 AI 智能体：从执行轨迹到发布决策](https://maven.com/p/1829d6?utm_source=github&utm_medium=readme&utm_campaign=lesson_1829d6&utm_content=readme_lesson_1829d6)（12 月 10 日周四，11:00 ET / 16:00 UTC） · [如何用 ReAct、反思和规划构建 AI 智能体](https://maven.com/p/c08373?utm_source=github&utm_medium=readme&utm_campaign=lesson_c08373&utm_content=readme_lesson_c08373)（1 月 7 日周四，11:00 ET / 16:00 UTC）
+**免费直播课程**，录像将发送给所有报名者：[如何用 ReAct、反思和规划构建 AI 智能体](https://maven.com/p/c08373?utm_source=github&utm_medium=readme&utm_campaign=lesson_c08373&utm_content=readme_lesson_c08373)（1 月 7 日周四，11:00 ET / 16:00 UTC）
+
+**近期课程录像**，注册后免费获取：[如何评估 AI 智能体：从执行轨迹到发布决策](https://maven.com/p/1829d6?utm_source=github&utm_medium=readme&utm_campaign=lesson_1829d6&utm_content=readme_recording_1829d6)（12 月 10 日）
 
 *班课之间，[**Insights** 通讯](https://insights.ml4trading.io/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_home)每周围绕相同主题，逐一介绍相关来源。*
 <!-- offerings:all end -->
@@ -323,18 +340,18 @@ docker compose up ml4t
 
 各章所依赖、但未在章内重复刊载的三类资源，均位于[配套网站](https://ml4trading.io?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_home)。
 
-- **[112 篇概念入门文章](https://ml4trading.io/primer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_primer)**是免费开放的讲解，每个概念一页，覆盖各章默认读者已经掌握的知识：限价订单簿机制、双时态数据模型、分数阶差分、因子研究中的多重检验、conformal prediction、Deflated Sharpe Ratio、Hierarchical Risk Parity、Almgren-Chriss 执行和 walk-forward 验证。无需安装，也无需注册。
-- **[61 个 agent skills](https://ml4trading.io/skills/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_skills)**是供编码智能体使用的任务操作方案，每个方案都包含与人工完成该任务时相同的前视偏差、数据泄漏和多重检验防护。它们覆盖研究循环：构建 bars 和 triple-barrier 标签、特征选择、purged walk-forward CV、成本模型与 tear sheets、头寸规模确定、紧急停止机制和实盘监控。目录可免费浏览；打开某个 skill 的详情需要网站账号。
+- **[112 篇概念入门文章](https://ml4trading.io/primer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_primer)**是免费开放的讲解，每个概念一页，覆盖各章默认读者已经掌握的知识：限价订单簿机制、双时态数据模型、分数阶差分、因子研究中的多重检验、conformal prediction、Deflated Sharpe Ratio、Hierarchical Risk Parity、Almgren-Chriss 执行和 walk-forward 验证。阅读全文需要免费账户，无需安装。
+- **[61 个 agent skills](https://ml4trading.io/skills/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_skills)**是供编码智能体使用的任务操作方案，每个方案都包含与人工完成该任务时相同的前视偏差、数据泄漏和多重检验防护。它们覆盖研究循环：构建 bars 和 triple-barrier 标签、特征选择、purged walk-forward CV、成本模型与 tear sheets、头寸规模确定、紧急停止机制和实盘监控。目录可免费浏览；打开某个 skill 的详情需要网站账号。这些技能以 Markdown 编写，采用 Apache-2.0 许可，可从 [ml4t/skills](https://github.com/ml4t/skills) 获取，并使用 `scripts/install.sh` 平铺安装到智能体读取的目录。
 - **[六个 Python 库](https://ml4trading.io/libraries/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_libraries)**承载 Notebook 所依赖的流水线，分别对应工作流的一个阶段。每个库都是可用于生产的程序包，附有文档，也可独立使用：
 
-| 程序库                                                     | 阶段      | 功能                                                                   |
-|-------------------------------------------------------------|------------|--------------------------------------------------------------------------------|
-| [`ml4t-data`](https://ml4trading.io/docs/data/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_data)             | 数据       | 通过统一接口从 19+ 家提供方获取市场数据        |
-| [`ml4t-engineer`](https://ml4trading.io/docs/engineer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_engineer)     | 信号     | 特征、标签、alternative bars，以及防泄漏的数据集准备       |
-| [`ml4t-models`](https://ml4trading.io/docs/models/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_models)         | 模型     | 面向金融的潜在因子、SDF、直接预测与组合学习 |
-| [`ml4t-diagnostic`](https://ml4trading.io/docs/diagnostic/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_diagnostic) | 评估 | 特征验证、策略诊断与 Deflated Sharpe Ratio        |
-| [`ml4t-backtest`](https://ml4trading.io/docs/backtest/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_backtest)     | 策略   | 具有真实执行机制的事件驱动回测                              |
-| [`ml4t-live`](https://ml4trading.io/docs/live/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_live)             | 部署 | 集成券商接口的生产交易系统                                    |
+| 程序库                                                     | 阶段      | 功能                                                                   | 源码 |
+|-------------------------------------------------------------|------------|--------------------------------------------------------------------------------|---|
+| [`ml4t-data`](https://ml4trading.io/docs/data/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_data)             | 数据       | 通过统一接口从 19+ 家提供方获取市场数据        | [`ml4t/data`](https://github.com/ml4t/data) |
+| [`ml4t-engineer`](https://ml4trading.io/docs/engineer/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_engineer)     | 信号     | 特征、标签、alternative bars，以及防泄漏的数据集准备       | [`ml4t/engineer`](https://github.com/ml4t/engineer) |
+| [`ml4t-models`](https://ml4trading.io/docs/models/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_models)         | 模型     | 面向金融的潜在因子、SDF、直接预测与组合学习 | [`ml4t/models`](https://github.com/ml4t/models) |
+| [`ml4t-diagnostic`](https://ml4trading.io/docs/diagnostic/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_diagnostic) | 评估 | 特征验证、策略诊断与 Deflated Sharpe Ratio        | [`ml4t/diagnostic`](https://github.com/ml4t/diagnostic) |
+| [`ml4t-backtest`](https://ml4trading.io/docs/backtest/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_backtest)     | 策略   | 具有真实执行机制的事件驱动回测                              | [`ml4t/backtest`](https://github.com/ml4t/backtest) |
+| [`ml4t-live`](https://ml4trading.io/docs/live/?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_docs_live)             | 部署 | 集成券商接口的生产交易系统                                    | [`ml4t/live`](https://github.com/ml4t/live) |
 
 ---
 
@@ -359,11 +376,21 @@ machine-learning-for-trading/
 
 ---
 
+<a id="community"></a>
+
+## 读者社区
+
+ML4T Discord 供读者共同学习，讨论章节、案例、数据和安装问题，以及使用六个程序库构建的项目。直播课程学生在同一服务器内拥有班级频道。
+
+[加入 Discord](https://discord.gg/Jdh9EANngc)。
+
+---
+
 <a id="contributing-and-feedback"></a>
 
 ## 贡献与反馈
 
-如果发现错误、失效链接，或有改进建议，请反馈。图书正式发布前，早期反馈尤其有价值。
+欢迎报告错误、失效链接或建议。读者的提问与更正帮助这份代码持续更新。
 
 - **问题反馈**：[提交 GitHub issue](https://github.com/stefan-jansen/machine-learning-for-trading/issues)
 - **网站与联系方式**：[ml4trading.io](https://ml4trading.io?utm_source=github&utm_medium=readme&utm_campaign=ml4t_resources&utm_content=readme_resources_home)

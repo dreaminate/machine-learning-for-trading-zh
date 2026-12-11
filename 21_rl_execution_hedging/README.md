@@ -101,6 +101,31 @@ uv run python 21_rl_execution_hedging/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "21_rl_execution_hedging"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [马尔可夫链与马尔可夫性](https://ml4trading.io/primer/markov-chains-and-the-markov-property/)
+
+**进阶**
+
+- [MDP 与 Bellman 方程](https://ml4trading.io/primer/mdps-and-bellman-equations/)
+- [马尔可夫决策过程与部分可观测性](https://ml4trading.io/primer/markov-decision-processes-and-partial-observability/)
+- [奖励塑形与期望效用理论](https://ml4trading.io/primer/reward-shaping-and-expected-utility-theory/)
+- [时序差分学习与 Bellman 方程](https://ml4trading.io/primer/temporal-difference-learning-and-bellman-equations/)
+
+**高级**
+
+- [分布式强化学习与关注尾部的动作选择](https://ml4trading.io/primer/distributional-rl-and-tail-aware-action-selection/)
+- [策略梯度定理与 Actor–Critic 架构](https://ml4trading.io/primer/policy-gradient-theorem-and-actor-critic-architectures/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

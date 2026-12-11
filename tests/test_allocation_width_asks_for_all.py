@@ -1,21 +1,29 @@
-"""在 allocation stage 和 signal stage 中，宽度为 0 都表示选取所有 candidate。
+"""A width of 0 asks for every candidate, at the allocation stage as at the signal stage.
 
-`top_n_predictions.signal` 在全部九个已发布文件中都声明为 `0`（文件名为 `setup.yaml`），对应注释为 "all signal predictions"；
-`_STAGE_DEFAULTS["signal"]` 也出于相同原因设为 0。四本 signal-stage 笔记本都按此含义读取，并通过 `if TOP_N_PREDICTIONS > 0`
-判断是否截断。
+`top_n_predictions.signal` is declared `0` in all nine shipped `setup.yaml` files, under the
+comment "all signal predictions", and `_STAGE_DEFAULTS["signal"]` is 0 for the same reason. The
+four signal-stage notebooks read it that way, each guarding its truncation with
+`if TOP_N_PREDICTIONS > 0`.
 
-再往下一个 stage，同一个数值的含义却反转了。`resolve_best_predictions` 会将 `top_n` 直接绑定到 SQL `LIMIT`，而 0 会返回空结果；
-`us_equities_panel` 和 `sp500_options` 会将其传给 `.head`，该方法在 0 时也返回空结果；`shortlist_signal_configurations` 则将所选数量与请求数量比较。
-因此，若要选取所有 configuration，调用方必须事先知道 configuration 总数——而计算总数正是 shortlist 的用途（`ml4t/agent-workspace#1201`）。
-2026-09-18 在 cme_futures 上测得：将 999 当作 "all" 传入，会抛出 `signal population has 50 distinct configurations, expected 999`。
+One stage later the same number meant the opposite. `resolve_best_predictions` bound `top_n`
+straight into a SQL `LIMIT`, where 0 returns no rows; `us_equities_panel` and `sp500_options`
+passed it to `.head`, which is empty at 0; and `shortlist_signal_configurations` compared the
+count it selected against the number asked for, so the only way to ask for every configuration
+was to already know how many there were - the one thing the shortlist exists to compute.
+Measured 2026-09-18 on cme_futures: a run at 999, meaning "all",
+raised `signal population has 50 distinct configurations, expected 999`.
 
-各测试固定的行为：
+What each test holds:
 
-- `top_n_cap` 是对该数值进行统一解析的入口。0 表示不设上限，正数表示上限；负数会抛出异常而不向下传递——SQLite 会将 `LIMIT -1` 解释为不设上限，
-  否则由算术产生的负宽度可能会意外选取所有内容。
-- 两个 resolver 都会在两条 coverage 路径上遵循该值：raw 路径绑定 SQL 参数，canonical 路径在 Python 中调用 `.head`；只修复一条路径，另一条仍会返回空结果。
-- 即使 population 无法填满正数宽度，也仍会抛出异常。这并非相同请求：调用方请求 20 个结果却只得到 8 个，说明 population 可能退化；静默地只对这 8 个结果排名会掩盖问题。
-  999 与该情况无法区分，因此“选取全部”必须有单独写法，不能靠一个足够大的数字表示。
+- `top_n_cap` is the single reading of the number. 0 is no cap, a positive width is that cap,
+  and a negative one raises rather than passing through - SQLite reads `LIMIT -1` as no limit,
+  so a width that arithmetic produced would otherwise select everything by accident.
+- both resolvers honour it on both coverage paths, because the raw path binds a SQL parameter
+  and the canonical path calls `.head` in Python, and a fix to one leaves the other empty.
+- a positive width the population cannot fill still raises. That is not the same request: a
+  caller that asked for 20 and got 8 is looking at a degenerate population, and silently
+  ranking the 8 would hide it. 999 is indistinguishable from that case, which is why the ask
+  for everything needs its own spelling rather than a number large enough to be sure.
 """
 
 from __future__ import annotations

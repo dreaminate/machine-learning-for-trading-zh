@@ -225,20 +225,9 @@ def coverage_key_digest(expected_keys, *, rendering: str = KEY_DIGEST_RENDERING)
 
 
 def require_comparable_key_digests(digests, *, what: str, expected_keys=None) -> None:
-    """拒绝将不同格式下计算的摘要视为可比较。
+    """拒绝比较采用不同渲染规则生成的摘要。
 
-    即使键集合相同，不同格式生成的两个摘要也会不相等，但摘要本身不会说明原因。因此格式变化会
-    造成静默错分，而非触发错误。若下游使用方按资格摘要对预测分组，就会报告数量超过实际值的
-    多个约定，并误告读者：在完全相同的行上评分的两个检查点不可比较。
-
-    在提交 #1065 时测得：若按存储摘要统一格式对每个注册表分组，sp500_options 中一组、
-    us_firm_characteristics 中一组、cme_futures 中两组会被拆分，但没有任何错误抛出——使用方的
-    防护仅会拒绝 `n_expected`、`n_actual` 或 `n_folds` 不一致的分组，而拆分后的两半在这三项上
-    恰好都一致。
-
-    只比较能够确定格式版本的摘要。若某个摘要未记录格式，且无法根据 *expected_keys* 确定，就
-    不对此作判断；拒绝此类摘要会使当前全体数据均无法通过。
-    """
+    不同渲染的摘要即使键集相同也不相等，若按它们分组，就会把同一契约拆开。发现此问题时，sp500_options、us_firm_characteristics 各被拆出一组，cme_futures 被拆出两组。消费者仅检查 `n_expected`、`n_actual`、`n_folds`，两半相同因而未报错。只比较能够确认渲染方式的摘要；未声明方式且 `expected_keys` 也无法识别时不作该判断，避免误拒绝现存记录。"""
     renderings = sorted(
         {
             rendering

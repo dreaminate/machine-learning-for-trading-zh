@@ -1,8 +1,11 @@
-"""已声明的日内频率会用于构建决策日程，不会假定日程已经存在。
+"""A declared intraday cadence builds the decision schedule; it does not assume one.
 
-`resolve_rebalance_timestamps` 此前会原样返回日内面板的时间戳，理由是数据本来就符合所需粒度。但这只是一个前置条件，此前没有任何检查。nasdaq100_microstructure 并不符合：其预测面板包含每一分钟的数据，因此已声明的 15 分钟频率实际产生了每分钟一次的决策，回测交易频率达到配置值的 15 倍。
+`resolve_rebalance_timestamps` used to return an intraday panel's timestamps unchanged, on
+the comment that the data was already at the right granularity. That is a precondition and
+nothing checked it. nasdaq100_microstructure did not meet it: its prediction panel carries
+every minute, so a declared fifteen-minute cadence produced a decision every minute and the
+backtest traded fifteen times more often than its config said.
 
-ml4t/agent-workspace#187。
 """
 
 from __future__ import annotations
@@ -71,9 +74,9 @@ def test_an_early_close_simply_holds_fewer_decisions() -> None:
         .agg(pl.col("ts").min().dt.time().alias("first"), pl.len())
         .sort("d")
     )
-# 面板在 10:31 开始，因此每个交易时段的首个整点都是 11:00。
+    # 面板在 10:31 开始，因此每个交易时段的首个整点都是 11:00。
     assert per_session.get_column("first").cast(pl.String).to_list() == ["11:00:00"] * 3
-# 完整交易时段为 11:00 至 15:00；若提前在 13:00 收市，则只有 11:00 和 12:00。
+    # 完整交易时段为 11:00 至 15:00；若提前在 13:00 收市，则只有 11:00 和 12:00。
     assert per_session.get_column("len").to_list() == [5, 2, 5]
 
 
@@ -103,7 +106,7 @@ def test_an_eight_hourly_panel_under_its_own_cadence_is_unchanged() -> None:
     stamps = [
         datetime(2024, 7, 1) + timedelta(hours=8 * i)
         for i in range(30)
-    # 交易场所中断会导致一个资金费率时间点缺失
+        # 交易场所中断会导致一个资金费率时间点缺失
         if i != 11
     ]
     panel = pl.Series("ts", stamps)

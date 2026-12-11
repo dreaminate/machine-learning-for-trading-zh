@@ -81,6 +81,39 @@ uv run python 11_ml_pipeline/<notebook>.py
 uv run pytest tests/test_chapter_notebooks.py -v -k "11_ml_pipeline"
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**基础**
+
+- [假设检验与 p 值](https://ml4trading.io/primer/hypothesis-testing-and-p-values/)
+- [偏差与方差的权衡](https://ml4trading.io/primer/the-bias-variance-tradeoff/)
+- [时间序列的滚动前推验证](https://ml4trading.io/primer/walk-forward-validation-for-time-series/)
+
+**进阶**
+
+- [时间依赖下的贝叶斯超参数优化](https://ml4trading.io/primer/bayesian-hyperparameter-optimization-under-temporal-dependence/)
+- [用线性模型理解经典统计检验](https://ml4trading.io/primer/classical-statistical-tests-as-linear-models/)
+- [估计误差与 Markowitz 诅咒](https://ml4trading.io/primer/estimation-error-and-the-markowitz-curse/)
+- [标签重叠：有效样本为何少于表面数量](https://ml4trading.io/primer/label-overlap-why-your-sample-is-smaller-than-you-think/)
+- [损失函数、误差指标及其盲点](https://ml4trading.io/primer/loss-functions-error-metrics-and-what-they-hide/)
+- [恰当评分规则](https://ml4trading.io/primer/proper-scoring-rules/)
+- [金融事件预测的恰当评分规则](https://ml4trading.io/primer/proper-scoring-rules-for-financial-event-forecasts/)
+- [正则化几何：Ridge、LASSO 与 Elastic Net 的工作原理](https://ml4trading.io/primer/regularization-geometry-how-ridge-lasso-and-elastic-net-actually-work/)
+- [模型调参中的选择偏差](https://ml4trading.io/primer/selection-bias-in-model-tuning-why-your-best-validation-score-lies/)
+- [深度时间序列模型的不确定性估计与校准](https://ml4trading.io/primer/uncertainty-estimation-and-calibration-for-deep-time-series-models/)
+
+**高级**
+
+- [金融 conformal 预测的覆盖率、可交换性与漂移](https://ml4trading.io/primer/conformal-prediction-in-finance-coverage-exchangeability-and-drift/)
+- [将不确定性作为特征](https://ml4trading.io/primer/uncertainty-as-a-feature/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

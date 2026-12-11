@@ -40,6 +40,7 @@ import polars as pl
 from case_studies.research import open_study
 from case_studies.research.holdout import build_holdout_training_spec
 from case_studies.research.models import reconstruct_locked_model_request
+from case_studies.utils.notebook_contracts import require_bool_parameter
 from case_studies.utils.registry import training_hash_from_spec
 from case_studies.utils.registry.maintenance import delete_prediction_generation
 from case_studies.utils.strategy_analysis import (
@@ -179,7 +180,8 @@ if retire.unattributable:
         + ". Establish what produced them before registering another evaluation on the same "
         "window; this notebook will not delete a row it cannot show is not a holdout result."
     )
-# 若某行对应的训练运行声明了非留出 CV，就不能将它作为留出集结果报告；但也不能在无人确认时直接删除：`generate_holdout` 会在留出折上重新拟合，却将预测登记在 VALIDATION 训练身份下。因此，这种记录既可能来自在留出窗口上发布的验证集拟合模型，也可能是真正重新拟合但身份登记错误的模型。此前没有规则处理这种情况——这里的筛选条件是 `row["refitted"]`，恰好会让这类记录躲过拒绝检查及其后的所有处理。
+# 训练行声明非留出 CV 时，不能报告为留出重拟合，也不能自动删除。`generate_holdout` 可能以验证训练身份登记真实留出重拟合，因此记录有两种解释。此前 `row["refitted"]` 过滤会让这些行绕过拒绝及后续检查。
+require_bool_parameter("REPLACE_HOLDOUT", REPLACE_HOLDOUT)
 if retire.not_out_of_sample and not REPLACE_HOLDOUT:
     raise RuntimeError(
         "the holdout window carries prediction sets whose training runs declare a CV split "

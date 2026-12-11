@@ -1,6 +1,10 @@
-"""版本预检只报告登记时会被拒绝的状态。
+"""The vintage pre-flight reports the state registration would refuse, and only that.
 
-这两种结果都重要，原因也不同。若检查器从不报告冲突，就会出现 ml4t/agent-workspace#1123 所述的情况：只有运行停止时才会发出警告。若它将每个不同版本都报告为冲突，那么在重新生成制品属于常规且已声明操作的仓库中，检查器便毫无用处：例如 `us_equities_panel` 当前的 `model_based` 就包含两个版本，且已有声明使较旧版本退役。
+Both outcomes matter and for different reasons. A checker that never reports a conflict is
+the state before this check existed - the run stopping is the only warning. One
+that reports every second vintage is worse than useless on a repository where regenerating an
+artifact is a normal, declared operation: it would be red on `us_equities_panel` today, where
+`model_based` carries two vintages and a declaration retires the older.
 """
 
 from __future__ import annotations
@@ -61,7 +65,7 @@ def _registry(
     con.close()
 
 
-    # 该版本规则不会读取的两种结构，直接取自现有注册表而非虚构：2026-09-11 的 etfs latent_factors 和 deep_learning 运行。
+# 该版本规则不会读取的两种结构，直接取自现有注册表而非虚构：2026-09-11 的 etfs latent_factors 和 deep_learning 运行。
 LATENT_SPEC = {
     "label": LABEL,
     "computation": {
@@ -193,11 +197,17 @@ def test_two_pinned_vintages_are_only_superseded_when_a_declaration_retires_the_
 
 
 def test_the_two_shapes_that_used_to_be_unchecked_are_now_checked(artifacts_root):
-    """从预检角度说明 ml4t/agent-workspace#1137 的改动。
+    """What reading the two other recorded shapes changed, from this end.
 
-    这两种规格此前各自会被标记为 `unchecked`，因为 `_input_artifact_shas` 只读取 `computation.input_data_spec.artifacts`，不会读取其他结构。因此，九个现有注册表中的 119 次已登记运行既未在登记时经过版本校验，也未经过此预检。该规则现在会读取全部三种结构，因此两种规格都会产生常规的逐制品检查结果，两个模型家族也都不会再被标记为 unchecked。
+    These two specs used to come back `unchecked`, one per family, because
+    `_input_artifact_shas` read `computation.input_data_spec.artifacts` and nothing else -
+    so 119 registered runs across the nine live registries were vintage-checked by neither
+    registration nor this pre-flight. The rule reads all three shapes now, so both specs
+    produce ordinary per-artifact findings and neither family appears as unchecked.
 
-    此处断言具体检查结果，而非只断言没有未检查项：如果扩展规则后让 `_input_artifact_shas` 更快地返回 `{}`，同样会清空 unchecked 列表，表面看起来也一样。
+    Asserting the findings rather than only the absence: a widening that made
+    `_input_artifact_shas` return `{}` faster would also empty the unchecked list, and would
+    look identical here.
     """
     db = artifacts_root / CASE_STUDY / "run_log" / "registry.db"
     _registry(

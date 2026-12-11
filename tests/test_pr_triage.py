@@ -139,7 +139,9 @@ def test_no_workflow_publishes_the_triage_findings() -> None:
 
 
 def test_the_triage_job_calls_no_publishing_api() -> None:
-    text = TRIAGE.read_text()
+    text = "\n".join(
+        line for line in TRIAGE.read_text().splitlines() if not line.lstrip().startswith("#")
+    )
     for forbidden in (
         "createComment",
         "updateComment",
@@ -150,9 +152,7 @@ def test_the_triage_job_calls_no_publishing_api() -> None:
         "issues: write",
         "pull_request_target",
     ):
-        assert forbidden not in text.replace("`pull_request_target` is not used", ""), (
-            f"pr-triage.yml reaches for {forbidden}"
-        )
+        assert forbidden not in text, f"pr-triage.yml reaches for {forbidden}"
 
 
 def test_triage_skips_maintainers_and_runs_on_outside_contributions() -> None:

@@ -1,11 +1,13 @@
-"""canonical 验证排名应将破产成员排在末位，而不是拒绝整个集合。
+"""The canonical validation ranking demotes a bankrupt member instead of refusing.
 
-ml4t/agent-workspace#1079，canonical 部分。preview 部分中的 `rank_by_validation_sharpe` 位于
-`cme_futures/research_workflow.py`，由提交 f84b0ec0 修复；
-两者使用同一规则，必须保持一致。
+This is the canonical half. The preview half is
+`rank_by_validation_sharpe` in `cme_futures/research_workflow.py`, fixed in
+f84b0ec0; the two apply one rule and have to keep agreeing.
 
-这里的拒绝并非由某个筛选器删除行导致。`sharpe.is_not_null()` 会移除该成员，随后 height 检查发现剩余行数少于集合成员数，
-于是拒绝整个集合。因此破产成员必须先通过筛选才能参与排名；仅添加排序键不会改变任何结果。
+The refusal here is not a filter that drops a row. The `sharpe.is_not_null()`
+filter removes the member, and then a height check finds fewer rows than the set
+has members and rejects the whole set. So a ruined member has to survive the
+filter to be ranked at all - adding a sort key alone changes nothing.
 """
 
 from __future__ import annotations
@@ -104,9 +106,11 @@ def test_an_all_solvent_set_ranks_exactly_as_before(monkeypatch) -> None:
 
 
 def test_a_set_whose_members_all_went_bankrupt_has_nothing_to_select(monkeypatch) -> None:
-    """只有在前面仍有偿付能力正常的成员时，排在末位才足以保护选择结果。
+    """Ordering last protects the selection only while something solvent is ahead.
 
-    `best_validation_sharpe` 无条件选取首项，因此全员破产的集合仍会返回破产成员；这正是 #920 试图避免的结果，也是此处修复所覆盖的情况。
+    `best_validation_sharpe` takes the head unconditionally, so an all-bankrupt set
+    would hand back a bankrupt selection - the outcome the ruin stop exists to prevent,
+    reached through the fix for it.
     """
     rows = [("a", None, 1.0), ("b", None, 1.0)]
     with pytest.raises(ValueError, match="no solvent member to select"):

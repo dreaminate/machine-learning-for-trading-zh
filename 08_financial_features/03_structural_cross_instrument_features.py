@@ -71,7 +71,7 @@ from plotly.subplots import make_subplots
 from utils.paths import get_chapter_dir
 
 # 导入 utils.style 会注册并启用 ML4T Plotly 模板
-#（包含项目配色、字体和网格线），并将其设为仓库默认样式，因此下方所有 Plotly
+# （包含项目配色、字体和网格线），并将其设为仓库默认样式，因此下方所有 Plotly
 # 图表都会沿用书中的样式；matplotlib 则通过 matplotlibrc 设置样式。
 from utils.style import COLORS, show_plotly_with_alt, show_with_alt
 
@@ -92,16 +92,16 @@ def ensure_df(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
 # %% [markdown]
 # ---
 #
-# <a id="part-1-carry-and-term-structure"></a>
-#
 # # 第一部分：Carry 与期限结构
 #
 # Carry 特征编码**风险补偿**：在价格不变时，持有头寸所获得的收益。
 # 期货中的 Roll yield 是典型示例。
 #
-# 核心公式：
+# 对到期最早的两个挂牌合约，核心公式为
 #
-# $$\text{carry}_{t,c} = \frac{F_{t,c}^{\text{near}} - F_{t,c}^{\text{far}}}{F_{t,c}^{\text{near}}} \times \frac{365}{\Delta T}$$
+# $$\text{carry}_{t,c} = \ln\frac{F_{t,c}^{\text{near}}}{F_{t,c}^{\text{far}}} \times \frac{12}{M_{t,c}}$$
+#
+# 其中 $M_{t,c}$ 是两个合约月份之间的月数。
 #
 # - 正 carry（backwardation）：近月合约高于远月合约，因此持仓者通过展期获得收益
 # - 负 carry（contango）：近月合约低于远月合约，因此持仓者展期时需要付出成本
@@ -113,8 +113,9 @@ def ensure_df(df: pl.DataFrame | pl.LazyFrame) -> pl.DataFrame:
 
 # %%
 from data import load_cme_futures
+from data.futures.contracts import annualized_carry, expiry_ordered_curve
 
-# 选择横跨不同资产类别的 4 个高流动性品种
+# 选取跨资产类别的四个流动性较好的品种。
 PRODUCTS = ["ES", "CL", "GC", "ZN"]
 
 futures = ensure_df(load_cme_futures(products=PRODUCTS, tenors=[0, 1, 2]))
@@ -130,51 +131,26 @@ print(f"Tenors: {futures['tenor'].unique().sort().to_list()}")
 print(f"Date range: {futures['session_date'].min()} to {futures['session_date'].max()}")
 
 # %% [markdown]
-# <a id="roll-yield-manual-implementation"></a>
-#
 # ## Roll Yield（手动实现）
 #
-# Roll yield 是近月与远月合约价差的年化值。
-# 这里将不同期限转换为列，再计算价差。
+# 展期收益率是近月与远月合约价格比的对数，再按期限间隔年化。面板的 `tenor` 按每日成交量排名，到期前近月仍在交易时，后续合约可能已取得成交量首位，因而 tenor 1 可能先于 tenor 0 到期。按 `contract_month` 排序才能得到期限曲线。
 
 
 # %%
 def compute_roll_yield(df: pl.DataFrame) -> pl.DataFrame:
-    """
-    根据期限 0（近月）和期限 1（远月）计算年化 roll yield。
+    """按到期最早的两个合约计算年化展期收益率。
 
-    Roll yield = (F_near - F_far) / F_near * (365 / DeltaT)
-
-    近似设定 DeltaT ≈ 30 天（典型的月度换月周期）。
-
-    读取 ``raw_close``，而非调整后的序列。期限结构是同期不同期限*价格水平*之间的价差；
-    比例调整后的序列将每个期限累积的换月历史融入其价格水平，而这并不是期限曲线。
-    """
-    front = df.filter(pl.col("tenor") == 0).select(
-        ["session_date", "product", pl.col("raw_close").alias("close_front")]
+    使用 ``raw_close``。期限结构比较的是同一时点的合约价格水平，比率复权后的水平已混入各 tenor 的累计换月历史。"""
+    curve = expiry_ordered_curve(df, time_col="session_date", points=2)
+    return (
+        curve.with_columns(
+            annualized_carry(pl.col("f0"), pl.col("f1"), pl.col("m0"), pl.col("m1")).alias(
+                "roll_yield_ann"
+            )
+        )
+        .drop_nulls("roll_yield_ann")
+        .sort(["product", "session_date"])
     )
-    deferred = df.filter(pl.col("tenor") == 1).select(
-        ["session_date", "product", pl.col("raw_close").alias("close_deferred")]
-    )
-
-    # 合并并计算 carry
-    carry = front.join(deferred, on=["session_date", "product"], how="inner")
-    carry = carry.with_columns(
-        [
-            # 原始 roll yield
-            ((pl.col("close_front") - pl.col("close_deferred")) / pl.col("close_front")).alias(
-                "roll_yield_raw"
-            ),
-            # 年化；假设换月周期约 30 天
-            (
-                (pl.col("close_front") - pl.col("close_deferred"))
-                / pl.col("close_front")
-                * (365 / 30)
-            ).alias("roll_yield_ann"),
-        ]
-    )
-
-    return carry.sort(["product", "session_date"])
 
 
 carry_df = compute_roll_yield(futures)
@@ -187,11 +163,9 @@ for product in PRODUCTS:
         print(f"  {product}: {ry:+.4f} ({'backwardation' if ry > 0 else 'contango'})")
 
 # %% [markdown]
-# <a id="term-structure-slope-and-curvature"></a>
-#
 # ## 期限结构斜率与曲率
 #
-# 使用三个期限还可以提取斜率与曲率：
+# 取到期最近的三个合约，还可计算斜率和曲率。
 #
 # - **斜率**：$(F_0 - F_2) / F_0$，表示期限结构的整体方向
 # - **曲率**：$F_0 - 2 \cdot F_1 + F_2$，表示蝶式形态
@@ -199,28 +173,14 @@ for product in PRODUCTS:
 
 # %%
 def compute_term_structure_features(df: pl.DataFrame) -> pl.DataFrame:
-    """根据三期限结构计算斜率与曲率。"""
-    # 同期各期限价格水平 → raw_close（见 compute_roll_yield 中的说明）。
-    t0 = df.filter(pl.col("tenor") == 0).select(
-        ["session_date", "product", pl.col("raw_close").alias("c0")]
-    )
-    t1 = df.filter(pl.col("tenor") == 1).select(
-        ["session_date", "product", pl.col("raw_close").alias("c1")]
-    )
-    t2 = df.filter(pl.col("tenor") == 2).select(
-        ["session_date", "product", pl.col("raw_close").alias("c2")]
-    )
-
-    ts = t0.join(t1, on=["session_date", "product"], how="inner").join(
-        t2, on=["session_date", "product"], how="inner"
-    )
-
+    """根据到期最近的三个合约的 raw_close 价格计算斜率和曲率。"""
+    ts = expiry_ordered_curve(df, time_col="session_date", points=3).drop_nulls("f2")
     return ts.with_columns(
         [
             # 斜率：标准化的近月—远月价差
-            ((pl.col("c0") - pl.col("c2")) / pl.col("c0")).alias("ts_slope"),
+            ((pl.col("f0") - pl.col("f2")) / pl.col("f0")).alias("ts_slope"),
             # 曲率：蝶式形态；正值表示中间期限隆起
-            (pl.col("c0") - 2 * pl.col("c1") + pl.col("c2")).alias("ts_curvature"),
+            (pl.col("f0") - 2 * pl.col("f1") + pl.col("f2")).alias("ts_curvature"),
         ]
     )
 
@@ -276,15 +236,14 @@ show_plotly_with_alt(
         "A two-by-two grid of annualized roll yield, one panel per product, over roughly "
         "fifteen years to the mid-2020s, each drawn against a dashed zero line. Each panel "
         "has its own vertical scale and they differ greatly, so only the position relative "
-        "to zero is comparable between panels. ES oscillates tightly above zero for the "
-        "first stretch, sits near zero in the late 2010s, spikes upward around 2020 and "
-        "then settles into a sustained band below zero for the final years. CL is close to "
-        "zero for most of the span apart from dips below it in the mid-2010s and one "
-        "isolated plunge in 2020 that reaches far beyond anything else in the grid and "
-        "sets that panel's scale on its own. GC hugs zero early, then swings increasingly "
-        "far below it from the early 2020s with tall recoveries above zero in between. ZN "
-        "crosses zero rapidly and symmetrically across the whole span, with its widest "
-        "swings in the mid-2010s and a visibly calmer stretch after 2020."
+        "to zero is comparable between panels. ES sits a little above zero until about "
+        "2017, just below it through the late 2010s, spikes upward in 2020 and from 2022 "
+        "settles into a sustained band below zero. CL is close to zero for most of the "
+        "span apart from dips below it in the mid-2010s and one isolated plunge in 2020 "
+        "that reaches far beyond anything else in the grid and sets that panel's scale on "
+        "its own. GC stays below zero for the whole span, close to it in the early years "
+        "and at its deepest from 2023. ZN is above zero for most of the 2010s, highest in "
+        "the early years, and spends stretches around 2019 and in 2023 and 2024 just below zero."
     ),
 )
 
@@ -335,7 +294,7 @@ print(backwardation)
 import matplotlib.pyplot as plt
 
 # 加载全部品种，构建横截面
-all_futures = ensure_df(load_cme_futures(tenors=[0, 1]))
+all_futures = ensure_df(load_cme_futures(tenors=[0, 1, 2]))
 
 # 为全部品种计算 roll yield
 all_carry = compute_roll_yield(all_futures)
@@ -381,6 +340,9 @@ SECTORS = {
     "LC": "Agriculture",
     "LH": "Agriculture",
     "FC": "Agriculture",
+    "LE": "Agriculture",
+    "HE": "Agriculture",
+    "GF": "Agriculture",
     "ES": "Financials",
     "NQ": "Financials",
     "YM": "Financials",
@@ -589,7 +551,7 @@ for sector in sectors:
     if len(paired) > 252:
         # 滞后相关：SPY_t 与 Sector_{t+1}
         corr_0 = paired.select(pl.corr("market_ret", "sector_ret")).item()
-# 滞后 1 期：平移板块收益
+        # 滞后 1 期：平移板块收益
         paired_lag = paired.with_columns(pl.col("sector_ret").shift(-1).alias("sector_ret_lag1"))
         corr_1 = paired_lag.drop_nulls().select(pl.corr("market_ret", "sector_ret_lag1")).item()
         print(f"  SPY → {sector}: contemporaneous={corr_0:.3f}, lag-1={corr_1:.3f}")
@@ -711,7 +673,7 @@ def compute_atm_iv(
         .filter(pl.col("moneyness").is_between(*moneyness_range))
         .filter(pl.col("days_to_maturity").is_between(*dte_range))
         .filter(pl.col("call_put") == "C")
-# 每日、每个标的选择最接近平值的行权价
+        # 每日、每个标的选择最接近平值的行权价
         .with_columns((pl.col("moneyness") - 1.0).abs().alias("atm_dist"))
         .sort(["timestamp", "symbol", "atm_dist"])
         .group_by(["timestamp", "symbol"])
@@ -754,14 +716,14 @@ def compute_risk_reversal(
         pl.col("days_to_maturity").is_between(*dte_range)
     )
 
-# 虚值看跌期权
+    # 虚值看跌期权
     otm_puts = (
         df.filter((pl.col("call_put") == "P") & pl.col("moneyness").is_between(*otm_put_range))
         .group_by(["timestamp", "symbol"])
         .agg(pl.col("implied_vol").mean().alias("iv_put_25d"))
     )
 
-# 虚值看涨期权
+    # 虚值看涨期权
     otm_calls = (
         df.filter((pl.col("call_put") == "C") & pl.col("moneyness").is_between(*otm_call_range))
         .group_by(["timestamp", "symbol"])

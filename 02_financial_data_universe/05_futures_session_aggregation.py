@@ -14,8 +14,6 @@
 # ---
 
 # %% [markdown]
-# <a id="futures-session-aggregation-hourly-to-daily"></a>
-#
 # # 期货交易时段聚合：从小时频到日频
 #
 # **Docker 镜像**：`ml4t`
@@ -25,17 +23,14 @@
 #
 # **学习目标**：
 #
-# - 理解 CME 交易时段日期为何不同于 UTC 日历日期，以及周日夜间的 bar 如何计入周一交易时段。
-# - 对连续序列应用比例（乘法）回溯调整，使换月前后的百分比收益保持不变。
-# - 对全部 30 个品种和三个期限（近月、第一远月、第二远月）的小时 bar 进行聚合，得到与交易时段对齐的日频
-#   OHLCV 数据。
+# - 理解 CME 交易时段日期与 UTC 自然日的区别，以及周日晚间的 bar 为什么计入周一。
+# - 对连续合约应用比率（乘法）后复权，使换月前后的百分比收益保持一致。
+# - 将全部 30 个品种及各自成交最活跃的三个合约的小时 bar，按正确交易时段聚合为日 OHLCV，并记录每根 bar 对应的挂牌合约及合约月份。
 #
 # **书中对应内容**：§2.2，“The asset-class market data landscape”中的期货部分。`06_futures_continuous` 会
 # 比较不同复权方法。
 #
-# **前置条件**：`data` 包已加入 `PYTHONPATH`；小时频连续合约 Parquet 数据已存放在
-# `ML4T_DATA_PATH/futures/market/continuous/`。比例复权与 Panama 复权的教学说明见
-# [`06_futures_continuous`](06_futures_continuous.ipynb)。
+# **前置条件**：`data` 包在 `PYTHONPATH` 中，`ML4T_DATA_PATH/futures/market/continuous/` 下已有小时连续合约 parquet 和 `contract_symbols.parquet` 合约代码表，均由 `data/futures/market/download.py` 写入。比率复权与 Panama 复权的教学说明见 [`06_futures_continuous`](06_futures_continuous.ipynb)。
 
 # %%
 """按 CME 交易时段将小时频期货数据聚合为日频 bar。"""
@@ -50,6 +45,7 @@ import polars as pl
 from plotly.subplots import make_subplots
 
 from data import load_cme_futures
+from data.futures.contracts import attach_contracts, load_contract_symbols
 from data.futures.roll import roll_factors
 from utils import ML4T_DATA_PATH
 from utils.paths import REPO_ROOT, get_chapter_dir
@@ -157,9 +153,7 @@ test_times = [
     datetime(2024, 1, 7, 23, 0, tzinfo=UTC),  # 周日 23:00 UTC = 周日 17:00 CT -> 周一
     datetime(2024, 1, 8, 15, 0, tzinfo=UTC),  # 周一 15:00 UTC = 周一 09:00 CT -> 周一
     datetime(2024, 1, 8, 22, 0, tzinfo=UTC),  # 周一 22:00 UTC = 周一 16:00 CT -> 周二
-    datetime(
-        2024, 1, 12, 22, 0, tzinfo=UTC
-    ),  # 周五 22:00 UTC = 周五 16:00 CT -> 周五，而非周六
+    datetime(2024, 1, 12, 22, 0, tzinfo=UTC),  # 周五 22:00 UTC = 周五 16:00 CT -> 周五，而非周六
 ]
 
 print("Session Assignment Examples:")
@@ -185,10 +179,30 @@ print(f"Tenors: {sorted(hourly['tenor'].unique().to_list())}")
 print(f"Date range: {hourly['timestamp'].min()} to {hourly['timestamp'].max()}")
 print(f"Available products: {', '.join(products)}")
 
+# %% [markdown]
+# ### 每根 bar 对应哪个合约
+#
+# Databento 的 `ES.v.0`、`ES.v.1`、`ES.v.2` 按每日成交量为挂牌合约排序。因此 `tenor` 表示成交量排名。临近换月时，即将到期的合约通常已失去成交量首位，`tenor` 1 可能比 `tenor` 0 更早到期。计算 carry、两期限的斜率及时间间隔时，都需要知道具体合约。
+#
+# 每根 bar 携带来源合约的 `instrument_id`。Databento 会跨时期复用编号，因此映射表在指定日期区间内将编号映射到交易所代码，再由代码的月份和年份标记确定合约月份。例如 2011 年 bar 上的 `ESH1` 表示 2011 年 3 月合约。
+
 # %%
+hourly = attach_contracts(hourly, load_contract_symbols())
 hourly.filter(pl.col("product") == "ES").select(
-    "timestamp", "product", "tenor", "open", "high", "low", "close", "volume"
-).head(10)
+    "timestamp", "product", "tenor", "raw_symbol", "contract_month", "close", "volume"
+).head(9)
+
+# %%
+# 统计成交量排序将远月放在近月前面的频率。
+rank_order = (
+    hourly.group_by("product", pl.col("timestamp").dt.date().alias("date"), "tenor")
+    .agg(pl.col("contract_month").last())
+    .pivot(on="tenor", index=["product", "date"], values="contract_month")
+    .drop_nulls(["0", "1"])
+)
+inverted = (rank_order["1"] < rank_order["0"]).mean()
+print(f"Product-days with tenors 0 and 1: {len(rank_order):,}")
+print(f"  tenor 1 expires before tenor 0 on {inverted:.1%} of them")
 
 # %% [markdown]
 # <a id="3-assign-session-dates"></a>
@@ -525,8 +539,6 @@ show_plotly_with_alt(
 hourly_with_sessions = hourly_adjusted.rename({"_cumulative_ratio": "cum_ratio"})
 
 # %% [markdown]
-# <a id="4-aggregate-to-daily-ohlcv"></a>
-#
 # ## 4. 聚合为日频 OHLCV
 #
 # 按交易时段边界将小时 bar 聚合为日频。调整后序列（`adj_*`）和原始序列（`raw_*`）使用相同方法聚合：
@@ -535,9 +547,12 @@ hourly_with_sessions = hourly_adjusted.rename({"_cumulative_ratio": "cum_ratio"}
 # - **最低价**：所有 bar 最低价的最小值。
 # - **收盘价**：最后一根 bar 的收盘价。
 # - **成交量**：所有 bar 的成交量之和。
+#
+# 合约列（`instrument_id`、`raw_symbol`、`contract_month`）取最后一根 bar 的值，因此切换合约的当天，它们对应 `raw_close` 所属的合约。
+# in.
 
 # %%
-# 按 `session_date`、`product` 和 `tenor` 聚合为日频
+# 按 session_date、product、tenor 聚合为日频。
 daily = (
     hourly_with_sessions.sort(["product", "tenor", "timestamp"])
     .group_by(["session_date", "product", "tenor"])
@@ -552,6 +567,9 @@ daily = (
             pl.col("raw_low").min(),
             pl.col("raw_close").last(),
             pl.col("cum_ratio").last(),
+            pl.col("instrument_id").last(),
+            pl.col("raw_symbol").last(),
+            pl.col("contract_month").last(),
             pl.col("volume").sum(),
             pl.len().alias("bar_count"),
             pl.col("timestamp").min().alias("session_start"),
@@ -741,24 +759,14 @@ print(f"ES + NQ front month, 2024: {len(es_nq_2024)} daily bars")
 es_nq_2024.head(10)
 
 # %% [markdown]
-# <a id="key-takeaways"></a>
-#
 # ## 要点
 #
-# 1. **CME 交易时段在 CT 下午 4 点结束**，而非 UTC 午夜。交易时段日期取其结束日，因此周日晚间交易会计入周一。
-# 2. **按交易时段聚合，而非按日历日期聚合。** 按 UTC 日期分组会把一个交易时段拆到两行，生成一根开盘价、
-#    最高价、最低价和收盘价来自两个不同交易时段的日频 bar。下游流程无法恢复正确结果，而生成的数据框看起来也
-#    没有异常。
-# 3. **比例回溯调整应在聚合之前按品种和期限分别应用。** 顺序很重要：若先聚合再调整，日频最高价和最低价会由换月
-#    两侧的价格共同计算。该历史中的累计比例保持在 1 附近，这正是流动性较好的合约按季度换月时的表现。
-# 4. **交易时段长度有一个众数，其余情况都有原因。** 大多数时段覆盖完整交易日；较短的时段来自节假日、部分交易日，
-#    以及成交稀疏、一天中有部分时间不再产生报价的远月期限。值得绘制分布而非只作汇总，因为尾部正是需要解释的
-#    部分。
-# 5. **不会失败的检查称不上检查。** 日频 OHLC 不变量来自聚合时对四个数值进行选取而非计算，因此任何有效的小时
-#    输入都应满足这些不变量。保留该检查仍然有价值，因为它能发现损坏的输入 bar，或未来编辑时将选取操作改成计算；
-#    但本节会说明检查究竟能发现这两类问题中的哪一种，而不会暗示聚合本身正受到检验。
-#
-# <a id="next-steps"></a>
+# 1. **CME 时段于中部时间下午 4 点结束**。日期取时段结束日，因此周日晚间交易计入周一。
+# 2. **按交易时段聚合。** 按 UTC 日期分组会将一个时段拆到两行，使日 OHLC 来自两个时段。结果表面正常，下游却无法恢复原本的时段。
+# 3. **先按品种和 tenor 做比率后复权，再聚合。** 若顺序相反，日最高价和最低价可能来自换月两侧。此段历史的累计比率接近一，符合流动合约按季度换月的特征。
+# 4. **时段长度的众数代表完整交易日，其余情况需要解释。** 短时段可能来自节假日、半日交易或成交稀少的远月合约。绘制分布能保留需要解释的尾部。
+# 5. **应明确检查能发现什么。** 日 OHLC 的不变量来自四次取值操作，对合法小时输入自然成立。这些检查能发现异常输入 bar，或今后误将取值改成计算的修改。
+# 6. **`tenor` 按成交量排名，期限曲线按合约月份排序。** 日面板保存每行价格所属合约，使期限特征能确定两个价格的到期顺序和时间间隔。
 #
 # ## 后续内容
 #

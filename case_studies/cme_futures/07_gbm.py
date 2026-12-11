@@ -14,13 +14,9 @@
 # ---
 
 # %% [markdown]
-# <a id="cme-futures-capacity-loss-function-and-when-to-stop-adding-trees"></a>
-#
 # # CME 期货：模型容量、损失函数，以及何时停止增加树
 #
-# [`06_linear`](06_linear.ipynb) 用这 69 个特征拟合了一个惩罚参数网格，在策略章节交易的五日期限上，几乎没有配置的结果高于零。线性模型只能表示形态已明确给出的关系：
-# 它能看到 carry 与动量的交互，只是因为有人将两列相乘并命名了乘积。梯度提升没有这种限制。它会依次构建浅层树，每棵树都拟合先前树未能拟合好的部分；
-# 树可以在其他特征界定的区域内按某个特征切分，因此能自行发现交互，而不必由人预先提供。
+# [`06_linear`](06_linear.ipynb) 在 69 个特征上扫描惩罚强度，策略实际交易的五日期限只得到较小秩相关。线性模型必须预先获得适当形式，例如人为相乘才看得到 carry 与动量的交互。梯度提升逐棵拟合浅树以纠正已有误差，可在其他特征限定的区域内继续切分，从而自行发现交互。
 #
 # 这种自由度正是本笔记本要研究的问题。能够表示任意关系的模型也可能拟合噪声；30 种产品和 69 个特征提供了大量可供拟合的内容。三个调节量控制模型拟合的程度，
 # 本笔记本会改变这三个量：
@@ -59,6 +55,7 @@ from plotly.subplots import make_subplots
 
 from case_studies.cme_futures.research_workflow import supersedes_declaration
 from case_studies.research import (
+    SUPERSEDES_LIVE,
     declared_labels,
     load_model_configs,
     model_requests,
@@ -78,20 +75,15 @@ WORKSPACE: str = ""
 PREVIEW_REDUCTIONS: dict = {}
 CONFIG_NAMES: list[str] = []
 POPULATION_NAME = ""
-SUPERSEDES_POPULATION: str = "9f26b89f9310"
+SUPERSEDES_POPULATION: str = SUPERSEDES_LIVE
 
 # %%
 study = open_study("cme_futures", execution_tier=EXECUTION_TIER, workspace=WORKSPACE or None)
 
 # %% [markdown]
-# <a id="1-which-labels-and-which-models"></a>
-#
 # ## 1. 采用哪些标签和模型
 #
-# 标签与线性模型笔记本拟合的两个标签相同：`fwd_ret_5d` 表示决策日之后五个交易日的总收益，`fwd_ret_21d` 表示之后 21 天的总收益。
-# 固定标签集合才能比较两个模型集合——特征族不同，但目标不变。这里也延续了预测期限问题：`06_linear` 发现 21 日标签的结果达到实际交易的五日标签的 15 倍；
-# 若只在一个标签上拟合网格，就无法判断这是期限的属性还是线性模型家族的属性。若要只运行部分标签，可使用 `LABELS` 限定；默认拟合菜单中声明的全部标签。
-
+# 两个标签与线性模型相同：`fwd_ret_5d` 是决策后五个交易日的累计收益，`fwd_ret_21d` 是二十一日收益，确保家族之间目标一致。线性模型在二十一日取得约五倍于五日的最高 IC，仅拟合一个标签无法判断它来自期限还是模型家族。`LABELS` 可限制子集，默认读取菜单声明的全部标签。
 
 # %%
 declared_labels(study, "gbm")
@@ -170,8 +162,6 @@ plan.select(
 )
 
 # %% [markdown]
-# <a id="3-fitting-the-population"></a>
-#
 # ## 3. 拟合模型集合
 #
 # `run_model_population` 会拟合所有已解析的请求。对每个请求，它会遍历各折，并在每一折中执行：
@@ -195,18 +185,11 @@ plan.select(
 # **一个模型集合覆盖两个标签**，因为一次运行会拟合两者，集合记录的就是该次运行所声明的内容。集合写入后不可变，因此若本笔记本每次只拟合一个标签，却共用同一名称，
 # 第一个标签会发布成功，第二个则会被拒绝；本笔记本改为一起拟合两者前，曾发生过这种情况。
 #
-# `SUPERSEDES_POPULATION` 指明本次运行要取代的模型集合哈希。模型集合由预测身份构成，因此任何会改变训练身份的因素——无论是估计器参数变化还是配置菜单变化——
-# 都会导致同名集合发生变化；登记表会拒绝写入，除非已说明要取代哪个快照。该谱系是唯一能追溯各代版本的记录。它已推进两次：第一次是重新拟合时采用 LightGBM CPU 的 `max_bin` 默认值，
-# 现在则是使用修正后的 ARIMA 特征重新拟合，因为 `04` 改为遍历每种产品自身的完整历史后，`model_based.parquet` 的摘要发生变化，基于该文件拟合的所有训练身份也随之改变。
-# 此处填写的是本次运行要取代的当前代版本，而不是最初版本。
+# `SUPERSEDES_POPULATION` 指定替代的总体哈希。总体由预测身份组成，估计器参数或配置菜单变化都会形成同名新总体。注册表要求声明旧快照，谱系记录各代关系。
 #
-# 其默认值是已发布集合当时实际取代的哈希，而非空值。该哈希也参与快照自身的哈希计算，因此若本次运行将它留空，生成的模型集合就会不同于登记版本，并被拒绝。
-# 保留已发布运行所用的值，才能使本笔记本再次运行时仍解析到原来发布的集合，而不是生成一个新集合。
+# 默认 `"live"` 在启动时解析当前代。原样重跑解析到此前发布的总体，重新拟合则在它之后发布新代。
 #
-# **非空的真实哈希不能无条件传入**；`population_supersedes` 会处理必须丢弃它的三种情况。预览模型集合会随工作区一起丢弃，因此没有谱系可延续；`run_model_population` 会拒绝带哈希的预览，
-# 若传入该值，本笔记本的每次预览都会在拟合前失败，导致用于生产运行门禁的缩小规模预览因模型以外的原因变红。另外两种情况是集合尚不存在：`run_log/` 不在仓库中，
-# 因此从全新检出目录运行的读者正在写首个版本；调用方使用自定义 `POPULATION_NAME` 缩小运行时，也在写该名称的首个版本。`OfficialPopulation.create` 会拒绝声明要取代其他版本的首个版本，
-# 因此若不丢弃该哈希，上述两种情况都会失败。
+# **替代声明要按运行场景解析。** `population_supersedes` 在三种场景不提交声明。预览总体随工作区删除，没有谱系可延伸，`run_model_population` 会拒绝带哈希的预览。其余两种是全新检出（仓库不含 `run_log/`）和自定 `POPULATION_NAME` 的缩小运行，它们都在创建首代，`OfficialPopulation.create` 不允许首代声称替代已有快照。否则正式运行前的缩小预览和这两种首代运行都会失败。
 #
 # 若某一代已存在，但声明的哈希既不对应当前版本，也不对应它所取代的版本，则该哈希不会传入；`OfficialPopulation.create` 会拒绝变更后的集合，并指出所需快照。
 # 是否拒绝由登记表决定；不传入哈希，就是将决定留给登记表。
@@ -320,7 +303,6 @@ catalog.select(
 # 曲线先升后降，说明最佳点位于中间：模型起初仍在学习，之后开始牺牲验证折表现来拟合训练窗口。曲线在零附近无趋势地摆动，说明模型本来就没有可学习的内容；
 # 最高点只是噪声恰好达到峰值的位置。区分二者很重要，因为它们都可能出现看似不错的最大值。
 
-
 # %%
 curves = catalog.filter("full_coverage").sort("label", "config_name", "checkpoint_value")
 objectives = {"mse": COLORS["blue"], "mae": COLORS["amber"], "huber": COLORS["copper"]}
@@ -397,18 +379,18 @@ show_plotly_with_alt(
     "Line charts of mean validation information coefficient against boosting iteration, one line "
     "per configuration, coloured by loss function: dark navy for squared error, gold for absolute "
     "error, copper for Huber. Each panel carries a dashed zero line. The five-day panel sits "
-    "almost entirely above that line, with the copper Huber lines running highest and the navy "
-    "squared-error lines lowest; the 21-day panel sits below it, and its two lowest navy lines "
-    "run near -0.04 throughout. Counted from the underlying frame, the lines that dip below zero "
-    f"at some checkpoint are {dip_text}. The lines wander "
-    "up and down rather than rising to a common peak and falling away, so no single stopping "
-    "point stands out in either panel.",
+    "mostly above that line, with gold and copper lines running highest and three navy "
+    "squared-error lines at or just below it from 250 trees on; the 21-day panel sits below it, "
+    "one copper line touching it between 250 and 350 trees, and its two lowest navy lines run "
+    "between -0.035 and -0.045 from 250 trees on. Counted from the underlying frame, the lines "
+    f"that dip below zero at some checkpoint are {dip_text}. No single stopping point stands "
+    "out: the five-day lines cross one another, and most 21-day lines drift lower as trees are "
+    "added.",
 )
 
 # %% [markdown]
 # 不能只靠观察一页相互重叠的曲线来判断其趋势及方向。下方数据框会进行量化：计算每个配置最后一个检查点的 IC 减去第一个检查点的 IC，
 # 并记录最佳检查点是否位于中间而非任一端。仍在学习的模型会表现为 IC 上升且峰值位于中间；过拟合模型会表现为 IC 下降；没有可学内容的模型则变化围绕零值，峰值分散在各处。
-
 
 # %% tags=["results"]
 drift = (
@@ -448,7 +430,6 @@ trees_effect
 #
 # 下图取每个配置训练结束时的状态，去掉检查点维度，使所有配置在相同训练量下比较。这种比较不需要事后挑选任何内容。两个面板中的配置顺序相同——按主要标签上的排名排列——
 # 因此，若某个面板未从左到右下降，就表示该期限对网格的排序不同。
-
 
 # %%
 final = (
@@ -509,20 +490,18 @@ show_plotly_with_alt(
     "Stacked bar charts of mean validation information coefficient at the final boosting "
     "iteration, coloured by loss function: dark navy for squared error, gold for absolute error, "
     "copper for Huber. The configurations are in the same order in each panel, that order being "
-    f"their ranking on {order_label}, and each panel carries a dashed zero line. Every bar in the "
-    "five-day panel rises above the line, from 0.026 down to 0.006, led by four copper Huber bars "
-    "and a gold one. Every bar in the 21-day panel hangs below it, and the two longest there are "
-    "navy squared-error bars near -0.042 that sit seventh and thirteenth in the panel above.",
+    f"their ranking on {order_label}, and each panel carries a dashed zero line. Thirteen of the "
+    "fifteen bars in the five-day panel rise above the line, from 0.021 down to under 0.001, led "
+    "by a gold absolute-error bar and two copper Huber bars; the two below it are navy "
+    "squared-error bars. Every bar in the 21-day panel hangs below the line, and the two longest "
+    "there are navy squared-error bars near -0.044 and -0.040, thirteenth and fifteenth in the "
+    "panel above.",
 )
 
 # %% [markdown]
-# <a id="whether-the-horizon-does-here-what-it-did-to-the-linear-grid"></a>
-#
 # ### 不同期限是否呈现与线性网格相同的结果
 #
-# 本笔记本延续 `06_linear` 提出的问题，并在每个配置相同训练长度下作答。在线性网格中，完整覆盖的最佳 IC 和超过零的配置数都随期限明显上升，而且所有超过零的配置都是 L1 模型；
-# 下方数据框会显示树集成模型是否也呈现这一结果。
-
+# 在统一训练长度下回答 `06_linear` 留下的问题：线性模型的最高完整覆盖 IC 随期限约增五倍，正值配置仍约占三分之一，二十一日领先者属于 L1。下表检查树集成是否重现这一模式。
 
 # %% tags=["results"]
 horizons = (
@@ -633,34 +612,20 @@ comparison
 spread.group_by("label", maintain_order=True).head(5)
 
 # %% [markdown]
-# <a id="5-what-to-notice"></a>
-#
 # ## 5. 需要关注的结果
 #
-# **在实际交易期限上，所有配置都能正确排列截面，而线性网格做不到。** 每个五日配置在训练结束时的结果都为正——在期限数据框中对照 `above_zero` 和 `configurations`——
-# 其中最弱者仍是该期限下最佳完整覆盖线性结果的数倍。数据中存在这样的信息：模型可以在由另一特征定义的区域内按某个特征切分，从而捕捉线性加权和无法表示的关系。
-# 特征集中的两个手工交互项 `carry_mom_composite` 和 `carry_mom_interaction`，正是因为线性模型需要人为命名这种结构才加入的；树模型发现的交互关系比预先命名的更多。
+# **五日期限几乎全部配置的横截面排序为正，领先者超过线性模型。** 十五个配置中十三个在训练结束时为正，另外两个是略低于零的平方损失拟合。五个超过最佳完整覆盖线性结果的 1.5 倍，最佳 `leaves_7_mae` 约为 2.5 倍。树能在特征条件下继续切分，发现加权求和无法表达的结构，超出了 `carry_mom_composite`、`carry_mom_interaction` 两个人工交互项。
 #
-# **两类模型在两个期限上的结果反转，这正是本笔记本同时拟合两个标签的原因。** 线性网格在 21 日上的表现优于五日——具体差距取决于如何处理覆盖率筛选，`06_linear` 已详细分析——
-# 而此处的梯度提升结果则完全相反：所有五日配置都高于零，21 日配置则*没有一个*高于零；期限数据框中的 `best_ic` 和 `worst_ic` 都为负。
-# 这一方向反转不依赖线性模型比较时所需的任何限定，因此是这里更可靠的发现。不同模型家族能表示的关系决定了它更适合哪个期限。
-# 因此，两个笔记本中的期限排序不能互相推广；线性笔记本中 L1 在 21 日上的优势，是该模型家族在该标签上的结果，而非 21 日标签本身的属性。
+# **两个模型家族的期限排序反转。** 线性模型偏好二十一日，幅度受覆盖筛选影响；树模型明确偏好五日，十三项为正，而二十一日全部为负，`best_ic` 与 `worst_ic` 均为负。这个方向不依赖线性比较中的筛选细节。可表达的结构决定模型能在哪个期限读出信号，二十一日强 L1 优势属于该家族与标签的组合。
 #
 # 这并不能推出五日是更好的期限。两个标签使用不同 purge 缓冲区，因此对应不同折和样本；跨标签比较的是两套针对标签分别制定的协议。可以在同一标签内清楚比较的是两个*模型家族*，
 # 而且这两种情况下结论都明确。
 #
-# **两个期限下平方误差都排在最后，其余顺序则不稳定。** 五日标签的目标函数结果呈现教科书式排序：Huber、绝对误差、平方误差；21 日标签下绝对误差与 Huber 互换，
-# 平方误差仍明显垫底。常见解释是标签尾部：平方误差按残差平方加权，因此最大的商品价格变动会主导后续每棵树拟合的目标；秩相关关注顺序而非幅度，
-# 因而将拟合精力花在极端值上并不会改善该指标。尾部数据与这一解释相符：五日标签的超额峰度高于 21 日标签，清晰的目标函数排序也出现在厚尾更明显的五日标签上；
-# 但两个峰度相近，因此这只是一个观察结果，而非证明。两个标签共同支持且保持不变的结论是：**目标函数体现了哪些误差更重要；若结果按排序评价，平方误差并非合适的选择。**
+# **平均 IC 上，两个期限都按 Huber、绝对误差、平方误差排序。** 五日最优单个配置却使用绝对误差。常见解释是平方损失让极端商品变动主导后续树，而秩相关只关心顺序。这里两个标签的超额峰度都接近二十，符合厚尾解释，但没有轻尾对照来验证机制。两期限共同支持的观察是，按排名评估时平方损失最弱。
 #
-# **检查点会让结果产生与模型配置本身相近量级的变化。** `comparison` 数据框将每个期限下配置之间的 IC 离散程度，与中位配置自身跨检查点的变化范围比较；
-# 两个期限下的比率都达到数倍。因此停止点并非细节，而是与模型配置同等重要的第二个调节量。增加树数也没有解决问题：中位配置在两个期限下结束时都接近起点，
-# 相当一部分配置的结果还会下降；21 日期限下，多数配置的最佳检查点位于训练过程内部。没有共同的转折点可供读取，因此可靠的比较应使用固定迭代次数下的图表，
-# 而非每个配置的最佳时刻。若只报告表格首行，就是把每个候选中的最大值都当成同一个结果报告。
+# **检查点的影响与配置差异处在相近量级。** `comparison` 中配置间跨度与单个配置检查点跨度中位数的比值，在两个期限都只是小倍数。停止时点因此也是重要选择。五日中位配置末尾接近起点，15 项中 7 项变差、11 项在中间达到峰值；二十一日 13 项末尾变差。没有统一拐点，应比较固定迭代次数，不能把每个候选最好的时刻当作单次结果。
 #
-# **容量维度没有呈现教科书式形态。** 扫描叶节点数量通常是为了找到样本外表现开始反转的位置，但此处没有清晰的反转：无论在哪个期限下，最深和最浅的树都可能靠前或靠后，
-# 具体取决于搭配的目标函数。容量与损失函数存在交互；若单独从任一维度进行一维解读，发现的模式可能只是由另一维解释。
+# **容量轴偏向浅树。** 两期限中 7 叶配置均进入前五，五日覆盖三种目标中的两种，二十一日覆盖全部三种；63 叶从未进入前五。网格最少为 7 叶，若存在样本外性能拐点，它位于该设置或更浅处。
 #
 # **这些结果均不作选择。** IC 衡量预测是否正确排列产品，而非扣除成本和换手后交易策略是否盈利。几个百分之一的秩相关本身并非可交易优势；五日期限下的换手恰恰会吞噬微小的排序优势。
 # 最终选择依据刚发布的模型集合在验证回测中的夏普比率，并在 [`13_backtest`](13_backtest.ipynb) 中进行；检查点也属于选择内容的一部分。

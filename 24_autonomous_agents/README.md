@@ -131,6 +131,20 @@ uv run python 24_autonomous_agents/<notebook>.py
 uv run python scripts/verify_ch24_notebooks.py
 ```
 
+<!-- primers start -->
+<a id="background-primers"></a>
+
+## 背景知识导读
+
+[ml4trading.io/primer](https://ml4trading.io/primer/) 从基础解释本章使用的方法。每篇可独立阅读，注册账户后可免费阅读全文。
+
+**进阶**
+
+- [恰当评分规则](https://ml4trading.io/primer/proper-scoring-rules/)
+- [金融事件预测的恰当评分规则](https://ml4trading.io/primer/proper-scoring-rules-for-financial-event-forecasts/)
+
+<!-- primers end -->
+
 <a id="references"></a>
 
 ## 参考文献

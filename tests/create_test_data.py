@@ -149,7 +149,7 @@ def build_firm_characteristics(source: Path, output: Path) -> list[Path]:
         keep = (
             frame.group_by("symbol")
             .len()
-    # 并列时按 symbol 决胜，确保 fixture 的结果逐字节可复现。
+            # 并列时按 symbol 决胜，确保 fixture 的结果逐字节可复现。
             .sort(["len", "symbol"], descending=[True, False])
             .head(FIRM_CHAR_MAX_ENTITIES)
             .get_column("symbol")
@@ -481,7 +481,7 @@ SP500_SYMBOLS = (
     "DIS", "F", "FB", "FCX", "FTR", "GE", "GOOG", "GOOGL", "INTC", "JPM",
     "MSFT", "MU", "NFLX", "NVDA", "PFE", "T", "TSLA", "UNH", "WFC", "XOM",
 )  # fmt: skip
-    # 01_feasibility_analysis 使用此下限；在此断言，避免未来精简时悄悄使 fixture 低于该下限。
+# 01_feasibility_analysis 使用此下限；在此断言，避免未来精简时悄悄使 fixture 低于该下限。
 SP500_MIN_SURFACE_SYMBOLS_PER_DATE = 20
 
 SP500_BARS = SP500_DIR / "daily_bars.parquet"
@@ -489,7 +489,7 @@ SP500_SURFACE = SP500_DIR / "options_surface_daily.parquet"
 SP500_STRADDLES = SP500_DIR / "options_straddles_daily.parquet"
 SP500_RAW_CHAIN = SP500_DIR / "options_straddles_raw"
 
-    # `_label_artifacts.py` 用此键查找持有的合约，原始期权链也按此键精简：只有日频面板选中的合约所对应的行才会保留。
+# `_label_artifacts.py` 用此键查找持有的合约，原始期权链也按此键精简：只有日频面板选中的合约所对应的行才会保留。
 _CONTRACT_KEYS = ["symbol", "strike", "expiration"]
 
 
@@ -516,11 +516,11 @@ def build_sp500_options(source: Path, output: Path) -> list[Path]:
         return pl.scan_parquet(path).filter(pl.col("symbol").is_in(keep)).collect()
 
     bars = _subset(SP500_BARS)
-# sec_id 用于标识价格序列，股票期权分析案例研究中的每个后向窗口都由它界定。如果 fixture 给两个股票代码分配同一个
-# sec_id，就会把两家公司合并到本应只包含一家公司的窗口中；旧版曾将 AMZN、GOOG 和 GOOGL 的 sec_id 都设为 0。
-# 检查规则是“一个 sec_id 对应一个 symbol”，而不是“不能有两行共享 (sec_id, timestamp)”：两个历史记录不重叠的股票代码
-# 可以共享一个 ID，且不会在任一键上发生冲突，但仍会在窗口中混合两家公司。反过来则允许，而且这里确实存在——DIS 有两个
-# sec_id，因为它经历了证券身份变更，这正是该 ID 要表达的情况。
+    # sec_id 用于标识价格序列，股票期权分析案例研究中的每个后向窗口都由它界定。如果 fixture 给两个股票代码分配同一个
+    # sec_id，就会把两家公司合并到本应只包含一家公司的窗口中；旧版曾将 AMZN、GOOG 和 GOOGL 的 sec_id 都设为 0。
+    # 检查规则是“一个 sec_id 对应一个 symbol”，而不是“不能有两行共享 (sec_id, timestamp)”：两个历史记录不重叠的股票代码
+    # 可以共享一个 ID，且不会在任一键上发生冲突，但仍会在窗口中混合两家公司。反过来则允许，而且这里确实存在——DIS 有两个
+    # sec_id，因为它经历了证券身份变更，这正是该 ID 要表达的情况。
     collisions = (
         bars.group_by("sec_id")
         .agg(pl.col("symbol").unique().alias("symbols"))
@@ -553,8 +553,8 @@ def build_sp500_options(source: Path, output: Path) -> list[Path]:
     )
 
     straddles = _subset(SP500_STRADDLES)
-# straddle 的两条腿必须属于同一组合，否则就不是 straddle。当前 fixture 之前的构建版本早于配对修复，
-# 其中 11% 的行所报价的 put 与 call 行权价或到期日不同。
+    # straddle 的两条腿必须属于同一组合，否则就不是 straddle。当前 fixture 之前的构建版本早于配对修复，
+    # 其中 11% 的行所报价的 put 与 call 行权价或到期日不同。
     unpaired = straddles.filter(
         (pl.col("strike") != pl.col("put_strike"))
         | (pl.col("expiration") != pl.col("put_expiration"))
@@ -578,9 +578,9 @@ def build_sp500_options(source: Path, output: Path) -> list[Path]:
         .collect()
         .sort("date", "symbol", "expiration", "call_put", "strike")
     )
-# 按合约和每条腿分别检查，而不是只按标的检查。`_label_artifacts` 会按精确的 (symbol, strike, expiration) 键连接，
-# 并读取 call 和 put；因此，即使某标的保留了一份合约、却丢失了另一份，丢失合约对应的每一行仍会得到 null 权利金，
-# 而标的级检查仍会通过。此前 22 对 8 的划分只是这种问题最粗略的表现。
+    # 按合约和每条腿分别检查，而不是只按标的检查。`_label_artifacts` 会按精确的 (symbol, strike, expiration) 键连接，
+    # 并读取 call 和 put；因此，即使某标的保留了一份合约、却丢失了另一份，丢失合约对应的每一行仍会得到 null 权利金，
+    # 而标的级检查仍会通过。此前 22 对 8 的划分只是这种问题最粗略的表现。
     uncovered = contracts.join(chain.select(_CONTRACT_KEYS).unique(), on=_CONTRACT_KEYS, how="anti")
     if uncovered.height:
         raise ValueError(
@@ -746,21 +746,29 @@ def build_etfs(source: Path, output: Path) -> list[Path]:
 #
 # 生产数据包含 19 个永续合约；fixture 从中保留 10 个，并覆盖小时线、8 小时溢价指数和资金费率。
 #
-# 10 是满足案例研究声明的最小数量，并非随意取整。`config/setup.yaml` 会对多空策略执行 `top_k_grid [3, 5, 10]` sweep，
-# 并使用 `quantile_grid [5]`；`case_studies/utils/sweep_config.py::get_entry_schemes_for` 会丢弃两条互不重叠的腿无法容纳的
-# top-k（`2k > tradeable`），或持有整个截面的方案（`k >= tradeable`）；如果名称数低于 `2 * n_quantiles`，
-# 也会丢弃 quantile 轴。只有 5 个标的时，所有方案都会触发这些条件之一，sweep 无法运行——对应
-# ml4t/agent-workspace#1077：`13_backtest` 拒绝执行，后续 4 本笔记本随之失败。数量为 10 时，k=3 和 k=5 都可运行，
-# quintile 轴也恰好达到下限，因此 fixture 能覆盖集中和分散两端以及 quantile 轴。若只有 6 个标的，k=3 虽可避免拒绝，
-# 但读者会运行的 3 种方案中，fixture 只能测试其中一种。
+# Ten is the smallest width that realizes what the case study declares, not a round
+# number. `config/setup.yaml` sweeps `top_k_grid [3, 5, 10]` long-short and
+# `quantile_grid [5]`, and `case_studies/utils/sweep_config.py::get_entry_schemes_for`
+# drops a top-k whose two disjoint legs do not fit (`2k > tradeable`) or that holds
+# the whole cross-section (`k >= tradeable`), and drops a quantile axis below
+# `2 * n_quantiles` names. At five names every scheme fell to one of those and the
+# sweep had nothing to run, which presented as
+# `13_backtest` refusing and four notebooks failing downstream of it. At ten, k=3 and
+# k=5 both seat and the quintile axis clears its floor exactly, so the fixture
+# exercises the concentrated end, the diversified end and the quantile axis. Six
+# would have satisfied the refusal with k=3 alone and left the fixture testing one
+# scheme of the three a reader runs.
 #
 # 这 10 个是 19 个合约中存续时间最长的；其中倒数第五新的合约从 2020-08-13 开始，因此该面板在 fixture 时间范围内接近矩形，
 # 不规则的开头也足够短，不会主导第一个 fold。
 #
-# 这些 bar 比另外两个文件和生产数据都早两天结束。这是 fixture 实际截取的位置；边界被明确声明而不是删除，因为
-# `intermediates/crypto_perps_funding` 是依据这些 bar 生成的：若扩展数据却不重新生成中间产物，就会在输入中加入未被任何标签、
-# 特征或 fold 覆盖的行，这正是 ml4t/agent-workspace#970 所述的问题形状。溢价指数和资金费率则延伸到生产数据的最后一行，
-# 超过最后一根 bar 的尾部数据不会与任何内容连接。
+# The bars stop two days before the other two files and before production. That is
+# where the fixture was cut, and the bound is declared rather than removed because
+# `intermediates/crypto_perps_funding` was generated against these bars: extending
+# them without regenerating it puts rows in the input that no label, feature or
+# fold covers, as cme_futures' Saturday-dated rows once did. The premium index and
+# the funding rate run to production's own last row, and the tail past the last bar
+# joins to nothing.
 
 CRYPTO_DIR = Path("crypto") / "market"
 CRYPTO_PERPS = CRYPTO_DIR / "perps_1h.parquet"
@@ -956,8 +964,9 @@ def build_us_equities(source: Path, output: Path) -> list[Path]:
 # 因此样本日期必须落在价格面板的时间范围内，否则连接结果为空。上界从 `build_us_equities` 写出的面板中读取，
 # 而不是硬编码，因为 WIKI/Quandl 数据的终止日期取决于该数据集。
 #
-# 此前的 fixture 使用了 2020-2023 年的 209 条合成新闻标题，日期全都晚于该边界：07 将 109 行特征与零个重叠交易日连接，
-# 写出空的 `news_features.parquet` 后仍以状态码 0 退出——见 ml4t/agent-workspace#1116。
+# The fixture this replaced was 209 synthetic headlines over 2020-2023, entirely
+# past that wall: 07 joined 109 feature rows against zero overlapping trading
+# dates, wrote an empty `news_features.parquet` and exited 0.
 #
 # 原样保留生产数据的列名。笔记本按名称识别文本、日期和股票代码列，并通过优先级跳过 `Textrank_summary`；
 # 因此，若 fixture 整理了列名，就无法验证 CI 要执行的列识别逻辑。生产数据中的 `Author`、`Article` 和四个摘要列为空，
@@ -1045,28 +1054,36 @@ def build_fnspid(source: Path, output: Path) -> list[Path]:
 
 # --- CME 期货 --------------------------------------------------------------
 #
-# 两部分按不同方式精简，这是有意为之。日频面板完整保留生产环境的 30 个产品：
-# `case_studies/cme_futures/config/setup.yaml` 声明了这 30 个产品，并据此设置 `initial_cash` 和 `top_k_grid`；
-# `05_evaluation` 只保留至少 10 个产品具有该特征的日期，因此精简后的面板无法计算分数。小时线只有一本笔记本读取，
-# 即 `02_financial_data_universe/
-# 04_cme_futures_eda`，且只读取 ES；因此 8 个产品已很充足，再增加 22 个会多出 300 MB 数据。
+# Two halves reduced differently, and deliberately. The daily panel is production's
+# whole 30 products: `case_studies/cme_futures/config/setup.yaml` declares thirty
+# and sizes `initial_cash` and `top_k_grid` for them, and `05_evaluation` keeps a
+# date only where ten products carry the feature, so a reduced panel scores nothing.
+# The hourly bars are read by one notebook, `02_financial_data_universe/
+# 04_cme_futures_eda`, and only for ES, so eight products is already generous there
+# and 22 more would be 300 MB of weight. The contract symbol table that maps every
+# bar's instrument id to its listed contract is 0.6 MB and goes whole, so the hourly
+# bars of any product attach to their contracts.
 #
-# 两部分都不做转换，因此 builder 直接复制而不重写：全部 121 个文件都与生产文件逐字节相同；
-# 通过 polars 读写一次 parquet 会改变字节内容，却不会改变读者可见的数据。
+# Nothing is transformed, so the builder copies rather than rewrites: every file is
+# byte-identical to production's, and a parquet round-trip through polars would
+# change their bytes while changing nothing a reader can see.
 
 CME_CONTINUOUS = Path("futures") / "market" / "continuous"
 CME_DAILY = CME_CONTINUOUS / "daily" / "continuous_daily.parquet"
 CME_HOURLY = CME_CONTINUOUS / "hourly"
+CME_SYMBOLS = CME_CONTINUOUS / "contract_symbols.parquet"
 CME_HOURLY_PRODUCTS = ("6E", "CL", "ES", "GC", "NQ", "SI", "ZB", "ZN")
 
 
 def build_cme_futures(source: Path, output: Path) -> list[Path]:
-    """复制完整日频面板，以及 ``CME_HOURLY_PRODUCTS`` 对应的小时线。"""
+    """Copy the daily panel, the contract symbols and ``CME_HOURLY_PRODUCTS``' hourly bars."""
     written: list[Path] = []
 
     (output / CME_DAILY).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source / CME_DAILY, output / CME_DAILY)
     written.append(output / CME_DAILY)
+    shutil.copy2(source / CME_SYMBOLS, output / CME_SYMBOLS)
+    written.append(output / CME_SYMBOLS)
     daily = pl.scan_parquet(output / CME_DAILY).select("product").collect()
     print(f"    continuous_daily: {daily.height:,} rows, {daily['product'].n_unique()} products")
 
@@ -1896,7 +1913,7 @@ DATASETS: tuple[Dataset, ...] = (
             f"reduced to the {len(CME_HOURLY_PRODUCTS)} products a notebook reads"
         ),
         build=build_cme_futures,
-        owns=(CME_DAILY, CME_HOURLY),
+        owns=(CME_DAILY, CME_HOURLY, CME_SYMBOLS),
         budget={
             "daily": "none - setup.yaml declares 30 products and sizes the backtest for them",
             "hourly_products": list(CME_HOURLY_PRODUCTS),

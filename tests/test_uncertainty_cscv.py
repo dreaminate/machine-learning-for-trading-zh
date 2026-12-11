@@ -430,11 +430,15 @@ def test_the_overlay_trim_starts_at_the_earlier_of_the_two_first_sessions() -> N
 
 
 def test_a_full_mode_synthesis_refuses_a_registry_set_it_cannot_see() -> None:
-    """有问题的运行，其自身输出却与正确运行无法区分。
+    """The bad run was indistinguishable from a good one in its own output.
 
-    2026-08-28，一次综合分析从仅有九个注册表中三个的工作树运行，却将自身标记为生产运行，并在描述九个案例的正文下发布留出 Sharpe（ml4t/agent-workspace#964）。笔记本为每个缺失注册表打印一行 ``[MISSING]`` 后继续；几个小时后才由推送检查发现。
+    On 2026-08-28 a synthesis run from a worktree carrying three of the nine registries
+    stamped itself production and published a holdout Sharpe under prose describing nine
+    case studies. The notebook printed a ``[MISSING]`` line per
+    absent registry and carried on; the push gate caught it, several hours later.
 
-    测试提取笔记本中的真实拒绝逻辑，而非自行实现条件，以便看到生成方实际如何使用该逻辑。
+    The refusal is lifted out of the notebook rather than reimplemented, because a test that
+    rebuilds the condition by hand cannot see what the producer does with it.
     """
     import ast
 
@@ -477,9 +481,13 @@ def test_a_full_mode_synthesis_refuses_a_registry_set_it_cannot_see() -> None:
 
 
 def test_a_subset_synthesis_run_leaves_the_chapter_artifacts_alone(tmp_path: Path) -> None:
-    """完整性检查与导出区块必须一致，此前二者并不一致。
+    """The completeness check and the export block have to agree, and they did not.
 
-    上方拒绝逻辑告诉读者，子集运行只重建一个案例；但导出区块无条件写入所有跨章节表格，导致九个案例的表格被替换成一个案例的内容——恰好损坏了该检查要保护的读者可见制品（ml4t/agent-workspace#964）。因此直接断言文件，因为缺陷正是文件被改动。
+    The refusal above tells a reader that a subset run repopulates one case study. The
+    export block wrote every chapter-wide table unconditionally, so taking that route
+    replaced nine case studies' worth of tables with one's - the same reader-facing artifact
+    the check exists to protect. Asserted on the files, because
+    the defect was that the files changed.
     """
     import ast
 

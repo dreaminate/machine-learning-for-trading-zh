@@ -1,14 +1,22 @@
-"""任何 notebook 都不得屏蔽所有警告；仍有此行为的文件清单只能逐步缩短。
+"""No notebook may silence every warning, and the list of the ones that still do may only shrink.
 
-`rules/notebook-standards.md` 的 M2 条款过去要求每个 preamble 都使用 `warnings.filterwarnings("ignore")`，共有 243 个文件照此编写。
-2026-09-08 起，该要求收窄了（ml4t/agent-workspace#1096）：按名称抑制噪声消息，并按类别和模块筛选；任何可能报告真实问题的警告都应保留可见，
-例如拟合未收敛、溢出或除零。
+`rules/notebook-standards.md` clause M2 used to prescribe `warnings.filterwarnings("ignore")`
+in every preamble, and 243 files took it up. It was narrowed on 2026-09-08:
+suppress the noisy messages by name, filtered by category and
+module, and leave visible anything that may report a real problem - a fit that did not
+converge, an overflow, a divide-by-zero.
 
-不能一次性从所有文件中删除这条全局调用。删除它会改动代码单元，因此来源校验门会将 notebook 标记为过期，必须重新执行后才能提交——这是合理的，因为此项修改正是为了让渲染结果显示警告。
-因此，这是一项重新执行计划；在此期间，`.github/ci/blanket-warning-filters.txt` 用于保持清单准确：包含该调用的文件必须列入清单，列入清单的文件也必须仍包含该调用。
+The blanket call cannot simply be deleted everywhere at once. Removing it is a code-cell
+change, so the provenance gate marks the notebook stale and it has to be re-executed before
+it can be committed - correctly, because the point of the change is that the render starts
+showing warnings. That makes this a re-execution programme, and
+`.github/ci/blanket-warning-filters.txt` is what keeps it honest in the meantime: a file
+carrying the call must be listed, and a listed file must still carry it.
 
-第二项检查让清单逐步缩短，而不是腐烂。没有它，notebook 修复后清单中仍会残留条目，清单也就无法描述当前代码库；
-`.github/ci/unit-test-quarantine.txt` 从另一个方向记录了这种失败：无人列入清单的文件完全没有在任何 CI 任务中运行。
+The second half is what makes the list shrink rather than rot. Without it a line stays behind
+after its notebook is fixed, and the list stops describing the corpus - the failure that
+`.github/ci/unit-test-quarantine.txt` documents from the other direction, where files nobody
+had listed ran in no CI job at all.
 """
 
 import ast
