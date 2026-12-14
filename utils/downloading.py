@@ -74,7 +74,7 @@ def load_dotenv(env_file: Path | None = None):
     if not env_file.exists():
         return
 
-    with open(env_file) as f:
+    with open(env_file, encoding="utf-8") as f:
         for line in f:
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
@@ -122,7 +122,7 @@ def load_section(config_path: str | Path, section: str) -> dict[str, Any]:
     import yaml
 
     path = Path(config_path).expanduser()
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     return raw.get(section, {})
 
