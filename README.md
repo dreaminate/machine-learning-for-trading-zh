@@ -6,7 +6,7 @@
 >
 > 汉化范围限于文字：README、文档、各章 README、Notebook 的说明单元，以及代码里的注释和文档字符串。代码逻辑与上游一致。个别 Notebook 的说明文字为了讲清楚而改写过，不全是逐句直译。上游更新后，本仓库随之合并并翻译新增内容，目前对应上游提交 [`0913839d`](https://github.com/stefan-jansen/machine-learning-for-trading/commit/0913839d559a3f497da8f9d204dc4f898986d192)（2026-12-10）。原仓库和书籍的版权归 Stefan Jansen 所有，见[许可证](#license)。
 
-[![上游安装检查](https://github.com/stefan-jansen/machine-learning-for-trading/actions/workflows/reader-install.yml/badge.svg?branch=main)](https://github.com/stefan-jansen/machine-learning-for-trading/actions/workflows/reader-install.yml) [![Discord](https://img.shields.io/badge/Discord-join%20the%20readers-5865F2?logo=discord&logoColor=white)](https://discord.gg/Jdh9EANngc)
+[![安装检查](https://github.com/dreaminate/machine-learning-for-trading-zh/actions/workflows/reader-install.yml/badge.svg?branch=main)](https://github.com/dreaminate/machine-learning-for-trading-zh/actions/workflows/reader-install.yml) [![Discord](https://img.shields.io/badge/Discord-join%20the%20readers-5865F2?logo=discord&logoColor=white)](https://discord.gg/Jdh9EANngc)
 
 **从数据获取到实盘执行，构建、测试并部署由机器学习驱动的交易策略。**
 
