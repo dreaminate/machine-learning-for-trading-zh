@@ -21,7 +21,7 @@
 代码块中的命令应在终端提示符后逐行输入，然后按 Enter：
 
 ```bash
-git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
 ```
 
 命令参数要完全按原样输入。`--install` 是两个短横线紧跟单词，中间没有空格。`wsl -- install` 是另一条命令，不会得到你想要的结果。
@@ -121,7 +121,7 @@ fatal error: Python.h: No such file or directory
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
 cd machine-learning-for-trading
 
 # 2. 复制环境模板。默认值可以直接使用，开始时无需修改。
@@ -264,7 +264,7 @@ Windows 上的 Docker Desktop 会在 WSL2 内运行引擎。WSL2 必须先正常
 8. **在 WSL 中克隆**（不要放在 Windows 磁盘中，速度会快得多）：
    ```bash
    cd ~
-   git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+   git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
    cd machine-learning-for-trading
    cp .env.example .env
    docker compose pull ml4t
@@ -302,7 +302,7 @@ Windows 上的 Docker Desktop 会在 WSL2 内运行引擎。WSL2 必须先正常
    ```bash
    curl -LsSf https://astral.sh/uv/install.sh | sh
    source $HOME/.local/bin/env    # 安装程序给出的命令；立即将 uv 加入当前终端的 PATH
-   git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+   git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
    cd machine-learning-for-trading
    cp .env.example .env           # 默认值可以直接使用，开始时无需修改
    uv sync                        # 约 300 个包、约 11 GB；其中十二个从源码编译
@@ -322,7 +322,7 @@ Windows 上的 Docker Desktop 会在 WSL2 内运行引擎。WSL2 必须先正常
    ```
 3. **克隆并拉取：**
    ```bash
-   git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+   git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
    cd machine-learning-for-trading
    cp .env.example .env           # 默认值可以直接使用，开始时无需修改
    docker compose pull ml4t
@@ -587,7 +587,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source $HOME/.local/bin/env        # sh、bash、zsh；fish 使用 env.fish
 
 # 克隆并进入仓库（历史记录约 0.9 GB）
-git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
 cd machine-learning-for-trading
 
 # 安装所有依赖（创建 .venv/，安装约 300 个包，共约 11 GB）。

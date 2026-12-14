@@ -61,7 +61,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 source $HOME/.local/bin/env        # sh、bash、zsh；fish 使用 env.fish
 
 # 克隆仓库
-git clone https://github.com/stefan-jansen/machine-learning-for-trading.git
+git clone https://github.com/dreaminate/machine-learning-for-trading-zh.git machine-learning-for-trading
 cd machine-learning-for-trading
 
 # 复制环境模板。默认值可以直接使用，开始时无需修改。
