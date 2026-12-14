@@ -31,15 +31,15 @@ KNOWN_OVER_CAP = {
     "case_studies/cme_futures/06_linear.py": 4,
     "case_studies/cme_futures/07_gbm.py": 6,
     "case_studies/crypto_perps_funding/07_gbm.py": 6,
-# 该笔记本于 2026-08-23 编写，在测量清单时也超过上限，但当时位于未合并分支，因此 sweep 无法发现它。这与上方条目属于同一欠账，而非新偏差。
-# 四个单元格分别是 prediction catalog、决策时钟、覆盖率检查和 sweep 结果；前三项可合并为一个介绍回测对象的单元格。待该笔记本下次 canonical
-# 运行时一并修复；该运行依赖 #636，因为 crypto_perps_funding 在 196 个已迁移的 deep-learning prediction identity 完成迁移前，无法重新运行第 13 步。
+    # 该笔记本于 2026-08-23 编写，在测量清单时也超过上限，但当时位于未合并分支，因此 sweep 无法发现它。这与上方条目属于同一欠账，而非新偏差。
+    # 四个单元格分别是 prediction catalog、决策时钟、覆盖率检查和 sweep 结果；前三项可合并为一个介绍回测对象的单元格。待该笔记本下次 canonical
+    # 运行时一并修复；该运行依赖 #636，因为 crypto_perps_funding 在 196 个已迁移的 deep-learning prediction identity 完成迁移前，无法重新运行第 13 步。
     "case_studies/crypto_perps_funding/13_backtest.py": 4,
     "case_studies/etfs/06_linear.py": 4,
     "case_studies/etfs/07_gbm.py": 8,
     "case_studies/fx_pairs/06_linear.py": 4,
     "case_studies/fx_pairs/07_gbm.py": 6,
-# 随 #612 引入，时间晚于首次测量此清单。该条目属于 nasdaq100_microstructure。
+    # 随 #612 引入，时间晚于首次测量此清单。该条目属于 nasdaq100_microstructure。
     "case_studies/nasdaq100_microstructure/07_gbm.py": 4,
     "case_studies/us_equities_panel/16_backtest.py": 5,
     "case_studies/us_equities_panel/17_portfolio_management.py": 5,

@@ -48,8 +48,7 @@ def test_the_name_says_which_notebook_it_is():
 
 
 def test_a_notebook_outside_the_repo_still_gets_a_log(tmp_path: Path):
-    """若路径位于仓库外，`relative_to` 会抛出异常；如果这导致日志丢失，那么在有人运行特殊任务时，诊断信息恰好就不可用了。
-    """
+    """若路径位于仓库外，`relative_to` 会抛出异常；如果这导致日志丢失，那么在有人运行特殊任务时，诊断信息恰好就不可用了。"""
     log = _progress_log_path(tmp_path / "scratch_notebook.py")
 
     assert "scratch_notebook" in log.name

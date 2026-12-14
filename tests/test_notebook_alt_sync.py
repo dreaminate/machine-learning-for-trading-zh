@@ -222,17 +222,17 @@ def test_sync_alt_refuses_a_computed_alt_that_interpolates_differently(repo):
             "IC of 0.031 over 5 folds.",
             "Rank IC of 0.031 across 5 folds.",
         ),
-    # 单个片段不执行插值，因此整个 alt 都是说明文字，内容必须相同。
+        # 单个片段不执行插值，因此整个 alt 都是说明文字，内容必须相同。
         (("Sharpe 1.24",), ("Annualised Sharpe 1.24",), "Sharpe 1.24", "Annualised Sharpe 1.24"),
         (("Sharpe ",), ("Annualised Sharpe ",), "Sharpe 1.24", None),
-    # 从左向右扫描会取分隔符的第一次出现；此处它是数值中的小数点：数值会被读为 "0"，"031." 则会接在新说明之后，生成 "IC 0 overall.031." 并被签为当前版本。
-    # 要排除此类解析，必须将最后一个片段锚定在字符串末尾。
+        # 从左向右扫描会取分隔符的第一次出现；此处它是数值中的小数点：数值会被读为 "0"，"031." 则会接在新说明之后，生成 "IC 0 overall.031." 并被签为当前版本。
+        # 要排除此类解析，必须将最后一个片段锚定在字符串末尾。
         (("IC ", "."), ("IC ", " overall."), "IC 0.031.", "IC 0.031 overall."),
-    # 多个拆分方式都与源码一致，因此无法判断笔记本原本想表达哪一种。应拒绝处理，而非猜测。
+        # 多个拆分方式都与源码一致，因此无法判断笔记本原本想表达哪一种。应拒绝处理，而非猜测。
         ((" ", " ", " "), ("x ", " y ", " z"), "a b c d", None),
-    # 待填补的间隔数比可用值的数量多一个。
+        # 待填补的间隔数比可用值的数量多一个。
         (("A ", " chart."), ("A ", " plot.", " Extra."), "A bar chart.", None),
-    # 原有 alt 根本不是由这些片段生成的。
+        # 原有 alt 根本不是由这些片段生成的。
         (
             ("IC of ", " over ", " folds."),
             ("Rank IC of ", " across ", " folds."),

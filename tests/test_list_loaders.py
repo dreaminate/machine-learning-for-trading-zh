@@ -116,8 +116,7 @@ def test_list_fx_pairs_rejects_unknown_frequency(fx_isolated) -> None:
 
 
 def test_list_helpers_are_exported_from_data_package() -> None:
-    """三个 list_*() 辅助函数都必须能通过 ``from data import ...`` 导入，确保营销和数据清单调用方不必了解子模块布局。
-    """
+    """三个 list_*() 辅助函数都必须能通过 ``from data import ...`` 导入，确保营销和数据清单调用方不必了解子模块布局。"""
     import data
 
     assert hasattr(data, "list_etfs")

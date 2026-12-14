@@ -120,7 +120,7 @@ def test_deleting_a_markdown_cell_keeps_the_outputs_and_the_stamp(repo):
     assert sum(len(c.get("outputs", [])) for c in after["cells"]) == n_outputs
     stamp = after["metadata"][provenance.STAMP_KEY]
     assert stamp["source_py_blob"] == provenance.git_blob(py)
-        # 当时确实由该执行器完成了执行；只有 blob 会改变。
+    # 当时确实由该执行器完成了执行；只有 blob 会改变。
     assert stamp["executed_at"] == "2026-08-01T00:00:00+00:00"
     assert stamp["executor"] == "ml4t-gpu"
     assert "without re-executing" in stamp["notes"]
@@ -280,7 +280,7 @@ def test_changed_alt_text_is_not_classified_as_prose(repo):
         PY_WITH_ALT.replace("The first description.", "A corrected description."),
         encoding="utf-8",
     )
-# alt 是第二个位置参数，只有这种形式会被 `_blank_alts` 清空。若使用关键字参数 `alt=`，两种比较都会保留它，因此测试可能未经实际检查就通过。
+    # alt 是第二个位置参数，只有这种形式会被 `_blank_alts` 清空。若使用关键字参数 `alt=`，两种比较都会保留它，因此测试可能未经实际检查就通过。
     before = provenance._comparable(PY_WITH_ALT)
     after = provenance._comparable(py.read_text(encoding="utf-8"))
     assert before == after, "blanked comparison must not see the change - else this is vacuous"

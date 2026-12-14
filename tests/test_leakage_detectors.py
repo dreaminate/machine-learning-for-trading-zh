@@ -208,7 +208,7 @@ def test_no_unallowlisted_global_decoder_features() -> None:
 # ``label_buffer``，由 ``tests/test_cv_splits.py`` 断言）。笔记本层面的泄漏风险是
 # 跳过该生成器，改用随机打乱器自行切分，例如 ``train_test_split``、``ShuffleSplit``、
 # ``StratifiedShuffleSplit``，或 ``shuffle=True`` 的 ``KFold``/``StratifiedKFold``
-#（打乱的 KFold 只是换了名字的 ShuffleSplit），从而在切分边界两侧混入未来与过去。
+# （打乱的 KFold 只是换了名字的 ShuffleSplit），从而在切分边界两侧混入未来与过去。
 # 普通（连续）的 KFold 有意不予禁止：它只是较轻的重叠问题，可由中心策略处理；禁止它会产生大量误报。
 #
 # 只有真正 i.i.d. 的数据（例如逐文档文本分类）才可以随机切分。此类用途经审查后列入 allowlist；其他情况都必须使用 ``generate_cv_splits``。

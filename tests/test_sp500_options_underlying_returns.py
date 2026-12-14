@@ -176,7 +176,7 @@ def test_a_security_returning_to_its_ticker_is_refused() -> None:
 
 
 # 已发布日线数据中每个证券身份发生变化的边界，列出其 ticker 和所在交易时段。该文件受版本控制
-#（``data/equities/market/sp500/daily_bars.parquet``，经 AlgoSeek 许可再分发），因此此集合由仓库内容确定，
+# （``data/equities/market/sp500/daily_bars.parquet``，经 AlgoSeek 许可再分发），因此此集合由仓库内容确定，
 # 不会因运行测试的机器持有的数据不同而变化。
 SHIPPED_IDENTITY_BOUNDARIES = {
     ("AON", date(2020, 4, 2)),

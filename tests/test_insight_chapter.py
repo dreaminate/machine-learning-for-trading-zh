@@ -110,8 +110,7 @@ def test_selected_prediction_conformal_coverage_measures_the_sizing_widths(
 def test_selected_prediction_conformal_coverage_defaults_to_the_reviewed_horizon(
     tmp_path, monkeypatch
 ) -> None:
-    """由该行自身的 label 决定隔离期，确保图表和区间宽度对残差覆盖范围的解释一致。因此，选中的行必须包含 `label`。
-    """
+    """由该行自身的 label 决定隔离期，确保图表和区间宽度对残差覆盖范围的解释一致。因此，选中的行必须包含 `label`。"""
     case_dir = tmp_path / "case_studies" / "etfs"
     prediction_dir = case_dir / "run_log" / "predictions" / "prediction-a"
     prediction_dir.mkdir(parents=True)

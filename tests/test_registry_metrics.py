@@ -155,13 +155,13 @@ def test_classification_ic_is_computed_vs_continuous_return(
 
     先将原始连续数据对输入回归路径，以确定正确的 IC 值；再将 (y_score_cont, y_ret) 上的分类 IC 与之比较。分类 IC 通过 ``y_score_col`` 覆盖项使用连续分数列。
     """
-        # 参照结果：针对连续真实值运行回归。
+    # 参照结果：针对连续真实值运行回归。
     ref_headline, _ = compute_prediction_fold_metrics(
         regression_predictions, task_type="regression"
     )
 
-        # 分类运行：通过 ``y_score_col`` 指定连续分数列，
-        # 并将 ``eval_col`` 指向连续收益；二者组合应精确复现回归 IC。
+    # 分类运行：通过 ``y_score_col`` 指定连续分数列，
+    # 并将 ``eval_col`` 指向连续收益；二者组合应精确复现回归 IC。
     cls_headline, _ = compute_prediction_fold_metrics(
         classification_predictions,
         task_type="classification",
@@ -187,7 +187,7 @@ def test_classification_ic_differs_from_ic_on_binary_label(classification_predic
         class_values=[0, 1],
     )
 
-        # 构造 eval_col 指向二元标签的数据帧，以模拟该错误。
+    # 构造 eval_col 指向二元标签的数据帧，以模拟该错误。
     wrong_df = classification_predictions.with_columns(y_ret_bin=pl.col("y_true"))
     wrong, _ = compute_prediction_fold_metrics(
         wrong_df,
@@ -197,7 +197,7 @@ def test_classification_ic_differs_from_ic_on_binary_label(classification_predic
         class_values=[0, 1],
     )
 
-        # 两个 IC 值必须有明显差异。若二者相同，就无法区分基于二元标签和基于连续值计算的 IC，该规则也就失去意义。
+    # 两个 IC 值必须有明显差异。若二者相同，就无法区分基于二元标签和基于连续值计算的 IC，该规则也就失去意义。
     assert abs(correct["ic_mean"] - wrong["ic_mean"]) > 0.05
 
 
@@ -227,8 +227,7 @@ def test_classification_headline_task_type_is_one(classification_predictions) ->
 
 
 def test_classification_auc_is_computed_on_binary_label(classification_predictions) -> None:
-    """AUC / accuracy / log_loss 应基于二元 y_true，而非连续 eval_col。若分类分数与二元标签完全单调，则 AUC 应为 1.0（明显高于 0.5 的随机基线）。
-    """
+    """AUC / accuracy / log_loss 应基于二元 y_true，而非连续 eval_col。若分类分数与二元标签完全单调，则 AUC 应为 1.0（明显高于 0.5 的随机基线）。"""
     headline, _ = compute_prediction_fold_metrics(
         classification_predictions,
         task_type="classification",
@@ -236,7 +235,7 @@ def test_classification_auc_is_computed_on_binary_label(classification_predictio
         eval_col="y_ret",
         class_values=[0, 1],
     )
-        # 分数与标签高度单调 ⇒ AUC 应较高，而非 0.5。
+    # 分数与标签高度单调 ⇒ AUC 应较高，而非 0.5。
     assert headline["auc_roc"] > 0.9
 
 
@@ -506,7 +505,7 @@ def test_plot_rolling_daily_ic_ignores_an_undefined_date(monkeypatch) -> None:
     ]
     ydata = np.asarray(line.get_ydata(), dtype=float)
 
-        # 只有窗口预热期允许未定义。若保留此 NaN，还会使后续 `window` 个点也变为空白，因为所有覆盖该日期的窗口都会包含 NaN。
+    # 只有窗口预热期允许未定义。若保留此 NaN，还会使后续 `window` 个点也变为空白，因为所有覆盖该日期的窗口都会包含 NaN。
     assert np.count_nonzero(~np.isfinite(ydata)) == window - 1
     assert np.isfinite(ydata[-1])
     plt.close("all")

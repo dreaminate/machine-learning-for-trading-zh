@@ -73,7 +73,7 @@ def test_every_deselected_test_is_defined_where_it_says(entry: str) -> None:
     path = REPO_ROOT / path_part
     if not path.is_file():
         pytest.skip("covered by test_every_entry_names_a_file_that_exists")
-# 使用原始函数名称，不带参数化后缀：对裸函数名使用 --deselect 会移除参数化测试的所有案例；test_model_notebook 即采用此方式排除。
+    # 使用原始函数名称，不带参数化后缀：对裸函数名使用 --deselect 会移除参数化测试的所有案例；test_model_notebook 即采用此方式排除。
     wanted = test_name.split("[", 1)[0]
     defined = {
         node.name
@@ -106,13 +106,13 @@ def _section(marker: str) -> list[str]:
 
     隔离清单中的章节以全宽 `# ---` 分隔线区分，因此某标题会一直作用于其后的条目，直到下一个标题出现。
     """
-# 只有以全宽 `# ---` 分隔线开头的一组注释才是章节标题；较短的注释段是章节内部的条目说明，不得结束章节。标题之后的所有内容都属于该章节，直到下一个标题为止。
+    # 只有以全宽 `# ---` 分隔线开头的一组注释才是章节标题；较短的注释段是章节内部的条目说明，不得结束章节。标题之后的所有内容都属于该章节，直到下一个标题为止。
     block: list[str] = []
     heading: list[str] | None = None
     mine = False
     for line in RAW_LINES:
         if line.startswith("# ---"):
-# 分隔线会同时出现在标题上方和下方；第二条分隔线不能清除二者之间已收集的文本。
+            # 分隔线会同时出现在标题上方和下方；第二条分隔线不能清除二者之间已收集的文本。
             if heading is None:
                 heading = []
             continue

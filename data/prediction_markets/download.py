@@ -43,9 +43,7 @@ from utils.downloading import (
 )
 
 
-def _is_safe_market(
-    market: dict, excluded_tags: set[str], excluded_keywords: set[str]
-) -> bool:
+def _is_safe_market(market: dict, excluded_tags: set[str], excluded_keywords: set[str]) -> bool:
     """过滤政治敏感市场。"""
     slug = market.get("slug", "").lower()
     question = market.get("question", "").lower()
@@ -430,13 +428,9 @@ def main() -> None:
         print_dry_run_notice()
 
     data_root = resolve_data_dir(args.data_path)
-    storage_path = resolve_storage_path(
-        data_root, config.get("storage_path"), "prediction_markets"
-    )
+    storage_path = resolve_storage_path(data_root, config.get("storage_path"), "prediction_markets")
     outputs = config.get("outputs", {})
-    kalshi_path = storage_path / str(
-        outputs.get("kalshi_file", "kalshi_events.parquet")
-    )
+    kalshi_path = storage_path / str(outputs.get("kalshi_file", "kalshi_events.parquet"))
     polymarket_path = storage_path / str(
         outputs.get("polymarket_file", "polymarket_events.parquet")
     )
@@ -499,9 +493,7 @@ def main() -> None:
     # 下载 Polymarket
     if args.provider in (None, "polymarket"):
         print_section("POLYMARKET (crypto, free API)")
-        polymarket_df = download_polymarket(
-            polymarket_config, storage_path, start_date, end_date
-        )
+        polymarket_df = download_polymarket(polymarket_config, storage_path, start_date, end_date)
         if polymarket_df is not None and not polymarket_df.is_empty():
             atomic_write_parquet(polymarket_df, polymarket_path)
             profile_path = save_dataset_profile(

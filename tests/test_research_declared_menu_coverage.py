@@ -41,7 +41,7 @@ def test_a_menu_that_declares_a_model_twice_is_refused(tmp_path, monkeypatch):
     from case_studies.research import model_planning
     from utils import artifact_specs, modeling
 
-# `configured_model_menu` 会在函数体内部导入这些内容，因此必须将替身安装到其导入的模块上，而非 model_planning 本身。
+    # `configured_model_menu` 会在函数体内部导入这些内容，因此必须将替身安装到其导入的模块上，而非 model_planning 本身。
     monkeypatch.setattr(
         model_planning, "registered_adapters", lambda kind: [SimpleNamespace(name="linear")]
     )
@@ -94,7 +94,7 @@ def test_a_missing_member_fails_closed_and_names_itself(case_study):
     )
     with pytest.raises(RuntimeError, match="omits declared models") as excinfo:
         require_declared_menu_coverage(short, case_study=case_study)
-# 仅比较数量无法发现此问题，因此错误消息必须指出具体成员。
+    # 仅比较数量无法发现此问题，因此错误消息必须指出具体成员。
     assert dropped["config_name"] in str(excinfo.value)
     assert case_study in str(excinfo.value)
 
@@ -111,7 +111,7 @@ def test_the_right_height_on_the_wrong_labels_still_fails(case_study):
         pytest.skip(f"{case_study} declares one label; the swap needs two")
     dropped = declared.filter(pl.col("label") != labels[0])
     missing = declared.height - dropped.height
-# 使用菜单确实声明的记录补足相同行数，使数量检查能够通过。门控自身的 unique() 会将其去重；这正说明了问题所在：行数可以伪造一致，身份却无法伪装。
+    # 使用菜单确实声明的记录补足相同行数，使数量检查能够通过。门控自身的 unique() 会将其去重；这正说明了问题所在：行数可以伪造一致，身份却无法伪装。
     padding = declared.filter(pl.col("label") == labels[1]).head(1)
     padded = pl.concat([dropped, *([padding] * missing)])
     assert padded.height == declared.height
@@ -156,7 +156,7 @@ def test_an_excluded_member_is_returned_with_its_reason_and_is_load_bearing():
     assert set(excluded.get_column("config_name")) == {"nlinear"}
     assert excluded.height == 3
     assert excluded.get_column("reason").is_not_null().all()
-# 移除该豁免项后，同一总体必须检查失败：排除清单不是摆设。
+    # 移除该豁免项后，同一总体必须检查失败：排除清单不是摆设。
     with pytest.raises(RuntimeError, match="omits declared models"):
         require_declared_menu_coverage(without, case_study=case_study)
 

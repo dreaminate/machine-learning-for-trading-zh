@@ -202,7 +202,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 PRIMARY KEY (prediction_hash, fold_id)
             )
         """)
-    # 将长格式转换为宽格式
+        # 将长格式转换为宽格式
         wide = {}
         for pred_hash, fold_id, metric, value, computed_at in rows:
             key = (pred_hash, fold_id)
@@ -252,7 +252,7 @@ def _migrate_long_to_wide(db_path: Path) -> None:
                 num_trades REAL, total_commission REAL, total_slippage REAL, avg_turnover REAL
             )
         """)
-    # 将长格式转换为宽格式
+        # 将长格式转换为宽格式
         wide = {}
         for b_hash, metric, value, computed_at in rows:
             if b_hash not in wide:
@@ -905,7 +905,7 @@ def _subsampled_panel(frame, entity: str, _pl):
     if "fold" in panel.columns:
         fold = _pl.col("fold")
     else:
-    # 与合成网格保持一致：fold 按日期划分，而不是按行划分；否则每个 symbol 都会落入同一个 fold，按 symbol 执行的 conformal calibration 将失效。
+        # 与合成网格保持一致：fold 按日期划分，而不是按行划分；否则每个 symbol 都会落入同一个 fold，按 symbol 执行的 conformal calibration 将失效。
         fold = (
             _pl.col("timestamp")
             .rank("dense")

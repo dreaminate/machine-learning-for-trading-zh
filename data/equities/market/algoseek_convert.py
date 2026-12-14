@@ -584,7 +584,7 @@ def convert_nasdaq100(source: Path, out_root: Path, workers: int, force: bool) -
                 _log(f"  {day} ({n}/{len(entries)}): no rows")
                 continue
             height = df.height
-        # 这里和组装时都进行排序：在这一规模下没有开销，
+            # 这里和组装时都进行排序：在这一规模下没有开销，
             # 并让下方逐批筛选利用统计信息跳过整个行组。
             _write(df.sort("symbol", "timestamp"), day_path, compression_level=1)
             del df

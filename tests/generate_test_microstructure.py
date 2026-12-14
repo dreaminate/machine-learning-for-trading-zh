@@ -532,15 +532,15 @@ def generate_taq_data(root: Path = TEST_DATA_ROOT) -> None:
     # 生成约 600 行，混合交易所成交、报价和 NBBO 报价。
     # NB15 需要 TRADE 事件进行交易分析，使用 QUOTE BID NB / QUOTE ASK NB 进行价差分析。
     for i in range(600):
-    # 在 9:30 至 16:00 之间随机选择时间（6.5 小时 = 23400 秒）
+        # 在 9:30 至 16:00 之间随机选择时间（6.5 小时 = 23400 秒）
         seconds_offset = int(RNG.integers(0, 23400))
         ts = base_date + timedelta(
             hours=9, minutes=30, seconds=seconds_offset, microseconds=int(RNG.integers(0, 999999))
         )
 
-    # 事件类型分布：
-    # 约 15% 为交易，约 20% 为 NBBO bid，约 20% 为 NBBO ask，约 20% 为交易所 bid，约 20% 为交易所 ask。
-    # NB15 的价差分析需要 QUOTE BID NB 和 QUOTE ASK NB。
+        # 事件类型分布：
+        # 约 15% 为交易，约 20% 为 NBBO bid，约 20% 为 NBBO ask，约 20% 为交易所 bid，约 20% 为交易所 ask。
+        # NB15 的价差分析需要 QUOTE BID NB 和 QUOTE ASK NB。
         r = RNG.random()
         if r < 0.15:
             event_type = "TRADE"

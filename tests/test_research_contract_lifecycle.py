@@ -207,7 +207,7 @@ def test_a_fold_boundary_and_a_gap_at_one_moment_insert_one_flat_row() -> None:
     """
     observations = [
         datetime(2024, 1, 1, 0, tzinfo=UTC),
-    # 缺少 08:00：既是观测缺口，折边界也在该时点切换。
+        # 缺少 08:00：既是观测缺口，折边界也在该时点切换。
         datetime(2024, 1, 1, 16, tzinfo=UTC),
     ]
     weights = pl.DataFrame(
@@ -265,7 +265,7 @@ def test_a_real_observation_gap_still_resets_thinned_weights() -> None:
     observations = [
         datetime(2024, 1, 1, 0, tzinfo=UTC),
         datetime(2024, 1, 1, 8, tzinfo=UTC),
-    # 缺少 16:00 这一时点：观测网格中确实存在缺口。
+        # 缺少 16:00 这一时点：观测网格中确实存在缺口。
         datetime(2024, 1, 2, 0, tzinfo=UTC),
     ]
     weights = pl.DataFrame(

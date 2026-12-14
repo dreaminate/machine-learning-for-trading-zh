@@ -35,12 +35,12 @@ _TEST_PRESET_PATCHES: dict[str, dict] = {
     # 21 个资产面板在 K=2 时每折需 259-693 次——但无需为此修改 max_iter：固定版本的 ml4t-models 构建默认将 max_iter 设为 10,000，
     # 此路径也不会缩小该值。这里提高 factor_ridge/gamma_ridge：fixture 正好处于 K=2/K=3 的识别边界，
     # 在未正则化的 1e-6 默认值下，收敛对浮点运算路径非常敏感，导致两台机器上的结果稳定地发生分歧
-    #（测量前后对比见 tests/overrides.yaml 中的 11b_ipca 条目）。正则化是改善条件数的修正，而不是增加计算预算。
+    # （测量前后对比见 tests/overrides.yaml 中的 11b_ipca 条目）。正则化是改善条件数的修正，而不是增加计算预算。
     #
     # 该项不包含 n_epochs 或 checkpoint_interval，与上方八个条目不对称，这是有意为之。IPCA 每折通过 ALS 拟合一次，且只发布最终 checkpoint，
     # 因此没有可缩短的 epoch，也没有可设置 checkpoint 的间隔；同属这一类型的另一个模型 `pca` 则完全没有此处条目。
     # 这两个键曾从基于 epoch 的相邻配置中原样复制过来，并将 checkpoint_interval 设为 1；latent-factor adapter 会直接拒绝该值
-    #（latent_factors/adapter.py:236-239），因为它对这些模型没有意义——经该 adapter 解析的每次 ipca 运行都会失败。不要为了与上方代码块对称而恢复它们。
+    # （latent_factors/adapter.py:236-239），因为它对这些模型没有意义——经该 adapter 解析的每次 ipca 运行都会失败。不要为了与上方代码块对称而恢复它们。
     "ipca": {"factor_ridge": 1e-2, "gamma_ridge": 1e-2},
 }
 
@@ -67,7 +67,7 @@ def _patch_presets_for_testing(config_dir: Path) -> None:
 # training menu YAML 中每个 family 的最大 config 数（兼顾测试速度和覆盖完整性）。
 # 仅应用于 sweep config 同质的模型族（linear、gbm）。
 # DL、TabDL、latent 和 causal 模型族不做裁剪，因为每个 config 往往对应一本专用笔记本
-#（例如 09_dl_lstm、10_dl_tsmixer）。
+# （例如 09_dl_lstm、10_dl_tsmixer）。
 _MAX_CONFIGS_PER_FAMILY = 2
 _TRIM_FAMILIES = {"linear", "gbm"}
 

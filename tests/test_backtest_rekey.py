@@ -485,8 +485,7 @@ def test_an_address_neither_hasher_computes_refuses_the_whole_registry(empty_cas
 
 
 def test_a_target_that_is_another_kind_of_identity_refuses_the_registry(empty_case: Path) -> None:
-    """``official_population_members.member_hash`` 保存 population 迁移到的任一身份类型——九个 registry 中有四个保存 prediction hash，``crypto_perps_funding`` 保存 backtest address——因此，如果映射只以 backtest address 为键，一旦两个命名空间相交，就会改写 prediction 引用。目前这九个 registry 中尚未发生交集；本测试对此进行了验证，而非依赖假设。
-    """
+    """``official_population_members.member_hash`` 保存 population 迁移到的任一身份类型——九个 registry 中有四个保存 prediction hash，``crypto_perps_funding`` 保存 backtest address——因此，如果映射只以 backtest address 为键，一旦两个命名空间相交，就会改写 prediction 引用。目前这九个 registry 中尚未发生交集；本测试对此进行了验证，而非依赖假设。"""
     stored, computed, spec = _moved_pair(0)
     _insert_run(_registry_path(empty_case), stored, spec, created_at="2026-09-01T00:00:00+00:00")
     _add_candidate_set(_registry_path(empty_case), computed, [stored])
@@ -498,8 +497,7 @@ def test_a_target_that_is_another_kind_of_identity_refuses_the_registry(empty_ca
 
 
 def test_an_address_being_vacated_that_is_another_identity_refuses_too(empty_case: Path) -> None:
-    """不易察觉的另一面。地址重建会按已存储的值改写引用位置，因此，若旧地址同时也是 prediction hash，预测引用就会变成回测引用，而下游无法察觉。新生成的地址若发生冲突，则只会让两种身份共享同一个值。
-    """
+    """不易察觉的另一面。地址重建会按已存储的值改写引用位置，因此，若旧地址同时也是 prediction hash，预测引用就会变成回测引用，而下游无法察觉。新生成的地址若发生冲突，则只会让两种身份共享同一个值。"""
     stored, _computed, spec = _moved_pair(0)
     _insert_run(_registry_path(empty_case), stored, spec, created_at="2026-09-01T00:00:00+00:00")
     _add_candidate_set(_registry_path(empty_case), stored, [stored])
@@ -571,8 +569,7 @@ def test_a_collision_whose_rows_hold_different_artifacts_refuses(empty_case: Pat
 def test_a_collision_differing_only_in_the_last_bit_of_a_float_is_proved(
     empty_case: Path,
 ) -> None:
-    """us_firm_characteristics 的实际情况：81 对中有 47 对在 110 个值里的 4 个值上相差 5.6e-17，因为浮点求和不满足结合律。摘要会将其读作两份不同结果。
-    """
+    """us_firm_characteristics 的实际情况：81 对中有 47 对在 110 个值里的 4 个值上相差 5.6e-17，因为浮点求和不满足结合律。摘要会将其读作两份不同结果。"""
     stored, computed, spec = _moved_pair(0)
     _insert_run(_registry_path(empty_case), stored, spec, created_at="2026-09-06T00:00:00+00:00")
     _insert_run(
@@ -629,8 +626,7 @@ def test_the_artifact_tolerance_window(
 def test_a_missing_value_against_a_present_one_refuses(
     empty_case: Path, left: float | None, right: float | None
 ) -> None:
-    """这是最明显的差异，也是容差检查无法发现的情况：`null - x` 的结果是 null，`null > tolerance` 的结果是 null，而 polars 的 `.any()` 会跳过 null。
-    """
+    """这是最明显的差异，也是容差检查无法发现的情况：`null - x` 的结果是 null，`null > tolerance` 的结果是 null，而 polars 的 `.any()` 会跳过 null。"""
     stored, computed, spec = _moved_pair(0)
     _insert_run(_registry_path(empty_case), stored, spec, created_at="2026-09-06T00:00:00+00:00")
     _insert_run(

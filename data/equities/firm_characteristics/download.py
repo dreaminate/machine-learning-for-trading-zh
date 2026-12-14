@@ -150,11 +150,11 @@ def extract_zip(zip_path: Path, extract_dir: Path) -> bool:
                 rel_root = root_path.relative_to(temp_dir)
                 parts = rel_root.parts
 
-            # 跳过 macOS 压缩包附带的资源分支，如 __MACOSX/...
+                # 跳过 macOS 压缩包附带的资源分支，如 __MACOSX/...
                 if parts and parts[0] == "__MACOSX":
                     continue
 
-            # 移除冗余的顶层包装目录
+                # 移除冗余的顶层包装目录
                 if parts and parts[0] in ("data", "datasets"):
                     rel_root = Path(*parts[1:]) if len(parts) > 1 else Path(".")
 
@@ -346,7 +346,7 @@ def main():
     print("\nDownloading additional academic data files...")
     download_additional_files(academic_dir)
 
-            # 校验后将 RetChar.csv 转换为划分好的 parquet
+    # 校验后将 RetChar.csv 转换为划分好的 parquet
     found, missing = verify_files(academic_dir)
     if not missing:
         print("\n[OK] Download and extraction complete!")

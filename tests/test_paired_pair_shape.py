@@ -150,7 +150,7 @@ class _Explorer:
         )
 
     def champion_lineage(self, prediction_hash):
-    # 每条记录都会携带从起始阶段到自身阶段（含自身）的区块，因此构成递进链。若没有真实区块，生产函数的递进门控会比较两个空字典，无论规则是什么都会通过。
+        # 每条记录都会携带从起始阶段到自身阶段（含自身）的区块，因此构成递进链。若没有真实区块，生产函数的递进门控会比较两个空字典，无论规则是什么都会通过。
         blocks = {
             "signal": {"signal": {"method": "top_k"}},
             "allocation": {"allocation": {"method": "risk_parity"}},
@@ -290,7 +290,7 @@ def test_the_producer_will_not_pair_two_stages_that_branched_separately(
     class _Sibling(_Explorer):
         def champion_lineage(self, prediction_hash):
             lineage = super().champion_lineage(prediction_hash)
-    # 成本阶段从资产配置阶段分支而来，并未经过 overlay。
+            # 成本阶段从资产配置阶段分支而来，并未经过 overlay。
             lineage["cost_sensitivity"]["_strategy"].pop("risk")
             return lineage
 
