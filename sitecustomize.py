@@ -69,6 +69,91 @@ try:
 except Exception:  # noqa: BLE001 - 启动钩子：绝不能破坏解释器
     pass
 
+
+def _default_text_files_to_utf8() -> None:
+    """默认文本编码不是 UTF-8 时，让未指定 ``encoding`` 的文本读写按 UTF-8 进行。
+
+    不带 ``encoding`` 的 ``open()``、``Path.open()``、``Path.read_text()`` 和 ``Path.write_text()``
+    采用系统区域编码，在 Windows 上即 ANSI 代码页。``.env.example``、各数据集的 ``config.yaml``
+    以及 Notebook 读取的配置和说明文件都含中文，按代码页解码时，第一个汉字就会引发
+    ``UnicodeDecodeError``：读者安装流程中，``data/download_all.py`` 正是这样在 Windows 上停止的。
+    以文本方式读取子进程输出的 ``subprocess`` 调用使用同一区域编码，一并处理。
+
+    在这里统一设置，而不是逐处补上 ``encoding="utf-8"``：这样的读写点分布在运行模块、测试和
+    50 余份 Notebook 中，而带来源戳的 Notebook 一旦改动源码，就必须重新执行才能通过门禁。
+    读者安装流程中最后出错的那一处还在已安装的 ``ml4t`` 库里
+    （``ETFDataManager.from_config`` 读数据集配置），不在本仓库的代码中，逐处修改够不到它。
+
+    二进制模式、文件描述符以及显式给出的 ``encoding`` 不受影响；区域编码已是 UTF-8 时不做任何改动。
+    不采用 ``PYTHONUTF8=1``，理由与 ``_force_utf8_console`` 相同。
+    """
+    import builtins
+    import io
+    import locale
+    import pathlib
+    import subprocess
+
+    if getattr(builtins.open, "_ml4t_text_default_utf8", False):
+        return
+    if sys.flags.utf8_mode or locale.getencoding().replace("-", "").lower() == "utf8":
+        return
+
+    _open = builtins.open
+
+    def _utf8_open(file, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if (
+            encoding is None
+            and not isinstance(file, int)
+            and isinstance(mode, str)
+            and "b" not in mode
+        ):
+            encoding = "utf-8"
+        return _open(file, mode, buffering, encoding, *args, **kwargs)
+
+    _path_open = pathlib.Path.open
+
+    def _utf8_path_open(self, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if encoding is None and isinstance(mode, str) and "b" not in mode:
+            encoding = "utf-8"
+        return _path_open(self, mode, buffering, encoding, *args, **kwargs)
+
+    # ``read_text`` 和 ``write_text`` 先把 ``None`` 换成字符串 ``"locale"`` 再调用 ``Path.open``，
+    # 上面那层因此看不到 ``None``，默认值要在这里补。
+    _read_text = pathlib.Path.read_text
+
+    def _utf8_read_text(self, encoding=None, *args, **kwargs):
+        return _read_text(self, "utf-8" if encoding is None else encoding, *args, **kwargs)
+
+    _write_text = pathlib.Path.write_text
+
+    def _utf8_write_text(self, data, encoding=None, *args, **kwargs):
+        return _write_text(self, data, "utf-8" if encoding is None else encoding, *args, **kwargs)
+
+    _popen_init = subprocess.Popen.__init__
+
+    def _utf8_popen_init(self, *args, **kwargs):
+        if kwargs.get("encoding") is None and (
+            kwargs.get("text") or kwargs.get("universal_newlines")
+        ):
+            kwargs["encoding"] = "utf-8"
+        return _popen_init(self, *args, **kwargs)
+
+    wrappers = (_utf8_open, _utf8_path_open, _utf8_read_text, _utf8_write_text, _utf8_popen_init)
+    for wrapper in wrappers:
+        wrapper._ml4t_text_default_utf8 = True
+
+    builtins.open = io.open = _utf8_open
+    pathlib.Path.open = _utf8_path_open
+    pathlib.Path.read_text = _utf8_read_text
+    pathlib.Path.write_text = _utf8_write_text
+    subprocess.Popen.__init__ = _utf8_popen_init
+
+
+try:
+    _default_text_files_to_utf8()
+except Exception:  # noqa: BLE001 - 启动钩子：绝不能破坏解释器
+    pass
+
 for _chapter_dir in sorted(_REPO_ROOT.glob("[0-9][0-9]_*")):
     if _chapter_dir.is_dir():
         _entry = str(_chapter_dir)
