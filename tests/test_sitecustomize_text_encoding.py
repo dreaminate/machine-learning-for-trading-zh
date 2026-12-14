@@ -49,7 +49,8 @@ COMMENT = "# 数据根目录"
 
 _NON_UTF8_ENV = {"LC_ALL": "C", "LANG": "C", "PYTHONCOERCECLOCALE": "0", "PYTHONUTF8": "0"}
 
-_READ_AND_WRITE_WITH_THE_HOOK = """
+# A raw string: it is written to a file and run as-is, so its own escapes have to survive.
+_READ_AND_WRITE_WITH_THE_HOOK = r"""
 import pathlib
 import subprocess
 import sys
@@ -72,15 +73,13 @@ try:
     results.append("explicit encoding ignored")
 except UnicodeDecodeError:
     results.append("explicit encoding honoured")
-child = subprocess.run(
-    [
-        sys.executable,
-        "-c",
-        "import sys; sys.stdout.reconfigure(encoding='utf-8'); print('子进程输出')",
-    ],
-    capture_output=True,
-    text=True,
+# The child also starts from a file: a command line cannot carry these characters here.
+grandchild = pathlib.Path(__file__).with_name("grandchild.py")
+grandchild.write_text(
+    "import sys\nsys.stdout.reconfigure(encoding='utf-8')\nprint('子进程输出')\n",
+    encoding="utf-8",
 )
+child = subprocess.run([sys.executable, str(grandchild)], capture_output=True, text=True)
 results.append(child.stdout.strip())
 print(ascii(results))
 """
@@ -110,7 +109,14 @@ def _install(monkeypatch, *, encoding: str = "cp1252", utf8_mode: bool = False) 
     sc._default_text_files_to_utf8()
 
 
-def _run(code: str, *args: str, hook: bool) -> subprocess.CompletedProcess:
+def _run(
+    script_dir: pathlib.Path, code: str, *args: str, hook: bool
+) -> subprocess.CompletedProcess:
+    # The code goes through a file, not `-c`: under `LC_ALL=C` on Linux an interpreter cannot
+    # decode non-ASCII bytes on its command line at all, while a source file is always read as
+    # UTF-8. The same holds for anything this script passes on a command line of its own.
+    script = script_dir / "child.py"
+    script.write_bytes(code.encode())
     # Without the hook the interpreter starts with `-S`, which skips `site` and therefore this
     # checkout's own `sitecustomize`. Started any other way, the fix would run first and the
     # test meant to reproduce the failure would pass by never reaching it.
@@ -120,7 +126,7 @@ def _run(code: str, *args: str, hook: bool) -> subprocess.CompletedProcess:
         env["PYTHONPATH"] = str(REPO_ROOT)
     # Decode explicitly: `text=True` alone would use this interpreter's locale encoding.
     return subprocess.run(
-        [sys.executable, *skip_site, "-c", code, *args],
+        [sys.executable, *skip_site, str(script), *args],
         capture_output=True,
         encoding="utf-8",
         env=env,
@@ -149,14 +155,19 @@ def _recording_open(seen: list[str | None]):
 
 def test_a_non_utf8_locale_cannot_read_a_translated_config_file(tmp_path):
     """The defect itself. Without this the hook below is a change with nothing behind it."""
-    result = _run("import sys; open(sys.argv[1]).read()", str(_config(tmp_path)), hook=False)
+    result = _run(
+        tmp_path,
+        "import sys\nopen(sys.argv[1]).read()",
+        str(_config(tmp_path)),
+        hook=False,
+    )
 
     assert result.returncode != 0
     assert "UnicodeDecodeError" in result.stderr
 
 
 def test_the_hook_lets_the_same_interpreter_read_and_write_utf8(tmp_path):
-    result = _run(_READ_AND_WRITE_WITH_THE_HOOK, str(_config(tmp_path)), hook=True)
+    result = _run(tmp_path, _READ_AND_WRITE_WITH_THE_HOOK, str(_config(tmp_path)), hook=True)
 
     assert result.returncode == 0, result.stderr
     observed = ast.literal_eval(result.stdout)
